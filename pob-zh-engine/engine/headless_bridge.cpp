@@ -176,13 +176,16 @@ static int l_PobToolsBridgeSetDispatcher(lua_State* L)
 	return 0;
 }
 
+// POB text can hold half a character (an old save, a cut-off label); a strict dump() would throw and end the engine.
+std::string Dump(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
+
 // PobToolsBridgeEmit(event, table|nil)
 static int l_PobToolsBridgeEmit(lua_State* L)
 {
 	const char* ev = luaL_checkstring(L, 1);
 	std::string data = "null";
 	if (lua_gettop(L) >= 2 && !lua_isnil(L, 2)) {
-		data = ToJson(L, 2, 0).dump();
+		data = Dump(ToJson(L, 2, 0));
 	}
 	HeadlessIpc::SendEvent(ev, data);
 	return 0;
@@ -337,7 +340,7 @@ void DispatchPending(ui_main_c* ui)
 				const char* msg = lua_tolstring(L, -1, &len);
 				HeadlessIpc::SendError(id, "lua_error", msg ? std::string(msg, len) : "(no message)");
 			} else {
-				HeadlessIpc::SendResult(id, ToJson(L, -1, 0).dump());
+				HeadlessIpc::SendResult(id, Dump(ToJson(L, -1, 0)));
 			}
 		}
 		lua_settop(L, top);

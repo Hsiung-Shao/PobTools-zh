@@ -237,7 +237,7 @@ struct Server {
 		}
 		child->SetLineSink([this](const std::string& line, bool isJson) {
 			if (!isJson) {
-				push(json{ {"event", "host.stray"}, {"data", json{ {"line", line} }} }.dump());
+				push(ModernUiStrayEvent(line));
 				return;
 			}
 			if (on_gate_line(line)) return;

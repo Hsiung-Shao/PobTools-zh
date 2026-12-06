@@ -1,5 +1,7 @@
 #include "pob_frame_cap.h"
 
+#include <algorithm>
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
@@ -16,6 +18,7 @@ int ClampFps(int fps)
 int EffectiveFps(const CapInputs& in)
 {
 	int cap = ClampFps(in.active ? in.foregroundFps : in.backgroundFps);
+	if (in.active && cap == kDefaultForegroundFps && in.refreshHz > 0) cap = (std::min)(cap, in.refreshHz);
 	if (cap == 0 && !in.presented) {
 		// Nothing waited on vsync this frame: pace at the monitor rate so an
 		// uncapped, static window does not spin.

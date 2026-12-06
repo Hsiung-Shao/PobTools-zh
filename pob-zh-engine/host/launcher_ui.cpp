@@ -1179,69 +1179,6 @@ LauncherResult ShowLauncher(LauncherConfig& cfg, InstallInfo& installs, const st
 	}
 	clampWinSize(&winW, &winH);
 
-	GLFWwindow* win = glfwCreateWindow(winW, winH, "PobTools", nullptr, nullptr);
-	if (!win) {
-		glfwTerminate();
-		MessageBoxW(nullptr, L"無法建立啟動器視窗。", L"PobTools", MB_ICONERROR | MB_OK);
-		return LauncherResult::Quit;
-	}
-	{
-		// Centred on the work area, not the video mode: a window as tall as the
-		// screen would otherwise sit half under the taskbar.
-		int wx, wy, ww, wh;
-		workArea(&wx, &wy, &ww, &wh);
-		if (ww > 0 && wh > 0) glfwSetWindowPos(win, wx + (ww - winW) / 2, wy + (wh - winH) / 2);
-	}
-	glfwSetWindowSizeLimits(win, (int)(kMinWinW * scale), (int)(kMinWinH * scale),
-	                        GLFW_DONT_CARE, GLFW_DONT_CARE);
-	glfwMakeContextCurrent(win);
-	glfwSwapInterval(1);
-	// NOT shown yet: the window goes on screen right after its first frame has been
-	// presented (see the main loop), so there is never a black window waiting for
-	// the atlas. Until v0.24 it was shown here and stayed blank for ~300 ms.
-	// FirstShow also puts it up kFirstShowLimit after this point if no frame has
-	// been presented by then, so a stalled start is never an invisible process.
-	FramePacing::FirstShow firstShow;
-	firstShow.Start(glfwGetTime());
-	startup_trace_mark("window created + GL context current");
-	// The texture limit is the one thing the font worker needs from GL, and GL is
-	// main-thread only, so it is read once here and handed over.
-	GLint glMaxTex = 0;
-	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
-	if (glMaxTex <= 0) glMaxTex = 2048;
-
-	// Tabbed window mode: the docking half. The window itself was already sized
-	// for the mode above.
-	WindowDock::Dock dock;
-	if (tabbed) {
-		dock.Init(glfwGetWin32Window(win), exeDir + L"PobTools\\dock_log.txt");
-		g_launcherDock = &dock;
-		// Dragging a window puts Windows into a modal message loop during which
-		// glfwPollEvents never returns, so without these the docked window is
-		// left behind for the whole drag.
-		glfwSetWindowPosCallback(win, [](GLFWwindow*, int, int) {
-			if (g_launcherDock) g_launcherDock->OnHostMoved();
-		});
-		glfwSetWindowSizeCallback(win, [](GLFWwindow*, int, int) {
-			if (g_launcherDock) g_launcherDock->OnHostMoved();
-		});
-		// Activating the container is what buries the docked window, and that is
-		// exactly what finishing a drag does.
-		glfwSetWindowFocusCallback(win, [](GLFWwindow*, int focused) {
-			if (focused && g_launcherDock) g_launcherDock->OnHostFocused();
-		});
-	}
-
-	// Frames whose draw data did not change are not presented (frame_pacing.h),
-	// so anything that invalidates what is on screen without changing the draw
-	// data has to say so: a WM_PAINT-style refresh (uncovered, restored) and a
-	// resize (the framebuffer behind the old picture is gone). Installed before
-	// the ImGui backend, which chains the callbacks it needs and leaves these.
-	// The refresh callback also draws the frame while a border is being dragged
-	// (live_resize.h); the frame function is handed over just before the loop.
-	LiveResize::Install(win, &g_launcherRedraw);
-	g_launcherRedraw = true;
-
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
 	ImGui::GetIO().IniFilename = nullptr; // never touch the engine's imgui.ini
@@ -1296,6 +1233,7 @@ LauncherResult ShowLauncher(LauncherConfig& cfg, InstallInfo& installs, const st
 	for (const LauncherStringStore& st : strStore) strOverlays.push_back(&st.s);
 
 	startup_trace_mark("locales + launcher strings loaded");
+	GLint glMaxTex = 8192; // what the atlas uses at most; any GPU that has less is found out below
 	// Two atlases from one input: the precise set right now, on this thread, so
 	// the first frame is a few tens of milliseconds away; the full CJK block on a
 	// worker, swapped in by the main loop when it is done (typically ~300 ms
@@ -1306,7 +1244,86 @@ LauncherResult ShowLauncher(LauncherConfig& cfg, InstallInfo& installs, const st
 	    FallbackFontPaths(exeDir, cfg.fontFile), cfg.locale == L"ko-KR");
 	FontAtlasWorker fontWorker;
 	fontWorker.Start(fontInput);
-	LauncherFonts fonts = LoadFonts(ImGui::GetIO().Fonts, fontInput, FontScope::Precise);
+	// Built beside the window: creating the GL context is the longest wait of the start, and the
+	// atlas needs only its texture limit, checked below. Without a TTF both scopes are the built-in
+	// font, which must not be built on two threads at once.
+	std::future<LauncherFonts> preciseFonts = std::async(
+	    fontInput->ttf && !fontInput->ttf->empty() ? std::launch::async : std::launch::deferred,
+	    [atlas = ImGui::GetIO().Fonts, fontInput] { return LoadFonts(atlas, fontInput, FontScope::Precise); });
+
+	GLFWwindow* win = glfwCreateWindow(winW, winH, "PobTools", nullptr, nullptr);
+	if (!win) {
+		glfwTerminate();
+		MessageBoxW(nullptr, L"無法建立啟動器視窗。", L"PobTools", MB_ICONERROR | MB_OK);
+		return LauncherResult::Quit;
+	}
+	{
+		// Centred on the work area, not the video mode: a window as tall as the
+		// screen would otherwise sit half under the taskbar.
+		int wx, wy, ww, wh;
+		workArea(&wx, &wy, &ww, &wh);
+		if (ww > 0 && wh > 0) glfwSetWindowPos(win, wx + (ww - winW) / 2, wy + (wh - winH) / 2);
+	}
+	glfwSetWindowSizeLimits(win, (int)(kMinWinW * scale), (int)(kMinWinH * scale),
+	                        GLFW_DONT_CARE, GLFW_DONT_CARE);
+	glfwMakeContextCurrent(win);
+	glfwSwapInterval(1);
+	// NOT shown yet: the window goes on screen right after its first frame has been
+	// presented (see the main loop), so there is never a black window waiting for
+	// the atlas. Until v0.24 it was shown here and stayed blank for ~300 ms.
+	// FirstShow also puts it up kFirstShowLimit after this point if no frame has
+	// been presented by then, so a stalled start is never an invisible process.
+	FramePacing::FirstShow firstShow;
+	firstShow.Start(glfwGetTime());
+	startup_trace_mark("window created + GL context current");
+	// The texture limit is the one thing the font worker needs from GL, and GL is
+	// main-thread only, so it is read once here and handed over.
+	const GLint assumedMaxTex = glMaxTex;
+	glMaxTex = 0;
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
+	if (glMaxTex <= 0) glMaxTex = 2048;
+	LauncherFonts fonts = preciseFonts.get();
+	if (glMaxTex < assumedMaxTex) {
+		fontWorker.Discard();
+		ImGui::GetIO().Fonts->Clear();
+		fontInput = PrepareFontInput(ResolveFontPath(exeDir, cfg.fontFile), atlasTexts, strOverlays, scale, glMaxTex,
+		                             FallbackFontPaths(exeDir, cfg.fontFile), cfg.locale == L"ko-KR");
+		fontWorker.Start(fontInput);
+		fonts = LoadFonts(ImGui::GetIO().Fonts, fontInput, FontScope::Precise);
+	}
+
+	// Tabbed window mode: the docking half. The window itself was already sized
+	// for the mode above.
+	WindowDock::Dock dock;
+	if (tabbed) {
+		dock.Init(glfwGetWin32Window(win), exeDir + L"PobTools\\dock_log.txt");
+		g_launcherDock = &dock;
+		// Dragging a window puts Windows into a modal message loop during which
+		// glfwPollEvents never returns, so without these the docked window is
+		// left behind for the whole drag.
+		glfwSetWindowPosCallback(win, [](GLFWwindow*, int, int) {
+			if (g_launcherDock) g_launcherDock->OnHostMoved();
+		});
+		glfwSetWindowSizeCallback(win, [](GLFWwindow*, int, int) {
+			if (g_launcherDock) g_launcherDock->OnHostMoved();
+		});
+		// Activating the container is what buries the docked window, and that is
+		// exactly what finishing a drag does.
+		glfwSetWindowFocusCallback(win, [](GLFWwindow*, int focused) {
+			if (focused && g_launcherDock) g_launcherDock->OnHostFocused();
+		});
+	}
+
+	// Frames whose draw data did not change are not presented (frame_pacing.h),
+	// so anything that invalidates what is on screen without changing the draw
+	// data has to say so: a WM_PAINT-style refresh (uncovered, restored) and a
+	// resize (the framebuffer behind the old picture is gone). Installed before
+	// the ImGui backend, which chains the callbacks it needs and leaves these.
+	// The refresh callback also draws the frame while a border is being dragged
+	// (live_resize.h); the frame function is handed over just before the loop.
+	LiveResize::Install(win, &g_launcherRedraw);
+	g_launcherRedraw = true;
+
 	startup_trace_mark("precise font atlas built (%dx%d); full atlas building in the background",
 	                   fonts.texW, fonts.texH);
 	std::vector<std::wstring> fontList = ListAvailableFonts(exeDir);

@@ -121,6 +121,14 @@ int RunPerfSelfTest(const std::wstring& exeDir)
 		c.foregroundFps = 60;
 		c.now = 9.0; // clock went backwards
 		check("C7 clock going backwards sleeps at most one budget", SleepSeconds(c) <= 1.0 / 60 + 1e-12);
+		c.foregroundFps = kDefaultForegroundFps;
+		c.refreshHz = 60;
+		check("C9 預設上限不超過螢幕更新率", EffectiveFps(c) == 60);
+		c.refreshHz = 240;
+		check("C10 高更新率螢幕用滿預設上限", EffectiveFps(c) == kDefaultForegroundFps && kDefaultForegroundFps > 100);
+		c.foregroundFps = 120;
+		c.refreshHz = 60;
+		check("C11 使用者自選的上限照用", EffectiveFps(c) == 120);
 		check("C8 fps clamps: negative/absurd = no cap, sane kept",
 		      ClampFps(-5) == 0 && ClampFps(100000) == 0 && ClampFps(144) == 144 && ClampFps(0) == 0);
 	}

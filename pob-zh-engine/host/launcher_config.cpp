@@ -1472,14 +1472,14 @@ int RunLauncherConfigSelfTest(const std::wstring& exeDir)
 		      LoadLauncherConfig(ini).hangWatch == (on != 0));
 	}
 
-	// T17p-r -- POB frame caps and the performance log. Defaults 60/15/off; values
+	// T17p-r -- POB frame caps and the performance log. Defaults 144/15/off; values
 	// round-trip; a garbage cap reads as "no cap", never as a negative sleep.
 	DeleteFileW(ini.c_str());
 	write(L"PobTools", { { L"Game", L"poe1" } });
 	{
 		const LauncherConfig d = LoadLauncherConfig(ini);
-		check("T17p frame caps default to 60/15 and the perf log to off",
-		      d.pobFpsForeground == 60 && d.pobFpsBackground == 15 && !d.perfLog);
+		check("T17p frame caps default to 144/15 and the perf log to off",
+		      d.pobFpsForeground == 144 && d.pobFpsBackground == 15 && !d.perfLog);
 	}
 	{
 		DeleteFileW(ini.c_str());
@@ -1491,6 +1491,9 @@ int RunLauncherConfigSelfTest(const std::wstring& exeDir)
 		const LauncherConfig r = LoadLauncherConfig(ini);
 		check("T17q frame caps and perf log round-trip", r.pobFpsForeground == 0 && r.pobFpsBackground == 30 && r.perfLog);
 	}
+	DeleteFileW(ini.c_str());
+	write(L"PobTools", { { L"Game", L"poe1" }, { L"PobFpsForeground", L"60" } });
+	check("T17q1 ini 已有的 FPS 上限不受新預設影響", LoadLauncherConfig(ini).pobFpsForeground == 60);
 	// T17q2 -- the pob:// link switch: off unless the ini says 1, and it round-trips.
 	DeleteFileW(ini.c_str());
 	write(L"PobTools", { { L"Game", L"poe1" } });

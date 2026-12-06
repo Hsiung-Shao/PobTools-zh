@@ -1706,6 +1706,15 @@ int RunTimelessJewelSelfTest(const std::wstring& exeDir)
 		check(TradeSearchUrl(1, "Standard", 0, q1).find("www.pathofexile.tw") == std::string::npos,
 		      "taiwan never uses the redirecting www host");
 
+		// Tencent (issue #17): bare qq host, simplified-Chinese league encoded
+		// per byte, no console segment, same query bytes.
+		std::string cn = TradeSearchUrl(2, u8"S31赛季", 0, q1);
+		check(cn == "https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3?q=" + kQ,
+		      "tencent url: qq host + encoded simplified league", cn.substr(0, 70));
+		check(TradeSearchUrl(2, u8"S31赛季", 1, q1) == cn && TradeSearchUrl(2, u8"S31赛季", 2, q1) == cn,
+		      "tencent ignores the console platform entirely");
+		check(kTradeRealmCount <= kMaxTradeRealms, "every region fits the region picker");
+
 		// guards
 		check(TradeSearchUrl(0, "", 0, q1).empty(), "empty league yields no url");
 		check(TradeSearchUrl(0, "Standard", 0, "").empty(), "empty query yields no url");

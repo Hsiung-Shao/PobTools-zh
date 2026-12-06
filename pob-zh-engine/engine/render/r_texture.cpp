@@ -11,6 +11,7 @@
 #include "../../host/hang_watch.h"
 
 #include "cmp_core.h"
+#include "stb_image.h"
 #include "stb_image_resize.h"
 #include <gli/gl.hpp>
 #include <gli/generate_mipmaps.hpp>
@@ -63,7 +64,7 @@ public:
 	r_tex_c* blackTex;
 
 	bool	AsyncAdd(r_tex_c* tex);
-	bool	AsyncRemove(r_tex_c* tex);
+	bool	AsyncRemove(r_tex_c* tex, bool keep = false); // keep: what is loaded stays, for the caller to upload
 
 	void	EnqueueTextureUpload(r_tex_c* tex);
 	void	RemovePendingTextureUpload(r_tex_c* tex);
@@ -161,7 +162,7 @@ bool t_manager_c::AsyncAdd(r_tex_c* tex)
 	return false;
 }
 
-bool t_manager_c::AsyncRemove(r_tex_c* tex)
+bool t_manager_c::AsyncRemove(r_tex_c* tex, bool keep)
 {
 	{
 		std::lock_guard<std::mutex> lock( mutex );
@@ -181,6 +182,7 @@ bool t_manager_c::AsyncRemove(r_tex_c* tex)
 
 	if (tex->status == r_tex_c::PENDING_UPLOAD) {
 		RemovePendingTextureUpload(tex);
+		if (keep) return true;
 		// PobTools: nothing will upload it now, so it must not stay "pending".
 		// Upstream left the status at PENDING_UPLOAD: a texture whose last
 		// handle was released mid-load (the passive tree does this with several
@@ -199,6 +201,7 @@ bool t_manager_c::AsyncRemove(r_tex_c* tex)
 void t_manager_c::EnqueueTextureUpload(r_tex_c* tex)
 {
 	std::scoped_lock lk(uploadMutex);
+	tex->status = r_tex_c::PENDING_UPLOAD; // under the lock: whoever sees it also finds it in the queue
 	uploadQueue.push_back(tex);
 }
 
@@ -314,6 +317,16 @@ r_tex_c::r_tex_c(r_ITexManager* manager, std::string_view fileName, int flags)
 {
 	Init(manager, fileName, flags);
 
+	const bool sizeKnown = ReadSize();
+	if (sizeKnown && (flags & TF_LAZY)) {
+		// read when first drawn, after the working directory has moved back
+		this->fileName = std::filesystem::absolute(std::filesystem::u8path(this->fileName)).u8string();
+		return;
+	}
+	if (sizeKnown && !(flags & TF_ASYNC)) {
+		deferred = true;
+		if (this->manager->AsyncAdd(this)) deferred = false;
+	}
 	StartLoad();
 	if (status == INIT) {
 		// Load it now
@@ -352,8 +365,35 @@ void r_tex_c::Init(r_ITexManager* i_manager, std::string_view i_fileName, int i_
 	fileHeight = 0;
 }
 
+// PNG, JPEG and TGA: the dimensions without decoding the file.
+bool r_tex_c::ReadSize()
+{
+	FILE* f = _wfopen(std::filesystem::u8path(fileName).c_str(), L"rb");
+	if (!f) return false;
+	const int magic = fgetc(f);
+	rewind(f);
+	int w = 0, h = 0, comp = 0;
+	const bool ok = (magic == 0x89 || magic == 0xFF || (flags & TF_LAZY)) && stbi_info_from_file(f, &w, &h, &comp);
+	fclose(f);
+	if (ok) {
+		fileHeight = h;
+		fileWidth = w;
+	}
+	return ok;
+}
+
 void r_tex_c::Bind()
 {
+	if (status == INIT && (flags & TF_LAZY)) {
+		LoadFile();
+	} else if (deferred && status != DONE) {
+		const bool loaded = manager->AsyncRemove(this, /*keep=*/true);
+		deferred = false;
+		if (loaded && img)
+			PerformUpload(this);
+		else if (status == INIT)
+			LoadFile(); // no worker had picked it up
+	}
 	if (status == DONE) {
 		glBindTexture(target, texId);
 	} else {
@@ -589,8 +629,8 @@ void r_tex_c::LoadFile()
 	img = std::unique_ptr<image_c>(image_c::LoaderForFile(renderer->sys->con, path));
 	if (img) {
 		auto sizeCallback = [this](int width, int height) {
-			this->fileWidth = width;
 			this->fileHeight = height;
+			this->fileWidth = width;
 			this->status = SIZE_KNOWN;
 		};
 		error = img->Load(path, sizeCallback);
@@ -601,11 +641,9 @@ void r_tex_c::LoadFile()
 					img->tex = TranscodeTexture(img->tex, gli::FORMAT_RGBA8_UNORM_PACK8, true);
 			}
 			stackLayers = img->tex.layers();
-			const bool is_async = !!(flags & TF_ASYNC);
 			img = BuildMipSet(std::move(img));
 
-			status = PENDING_UPLOAD;
-			if (is_async) {
+			if (deferred || (flags & TF_ASYNC)) {
 				// Post a main thread task to create and fill GPU textures.
 				manager->EnqueueTextureUpload(this);
 			}
@@ -618,6 +656,11 @@ void r_tex_c::LoadFile()
 
 	auto raw = std::make_unique<image_c>();
 	raw->CopyRaw(IMGTYPE_GRAY, 8, 8, t_defaultTexture);
+	if (deferred) { // on a worker: no GL here
+		img = std::move(raw);
+		manager->EnqueueTextureUpload(this);
+		return;
+	}
 	Upload(*raw, TF_NOMIPMAP);
 	status = DONE;
 }

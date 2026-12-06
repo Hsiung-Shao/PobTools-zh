@@ -33,6 +33,8 @@
 
 /* nlohmann/json for structured JSON translation loading */
 #include <json.hpp>
+#include <future>
+#include <mutex>
 using njson = nlohmann::json;
 
 /* ========== Internal State ========== */
@@ -460,7 +462,7 @@ static std::vector<std::string>   s_whitelist_terms;
 
 /* Keys that must never become glossary terms (from meta.json): GGG's internal placeholder
 ** affixes ("[UNUSED]" -> "反鍊金的") would silently rewrite unrelated UI text. */
-static std::vector<std::string>   s_glossary_blacklist;
+static std::unordered_set<std::string> s_glossary_blacklist;
 
 /* ========== Helper: read env via Win32 (NOT getenv) ==========
 **
@@ -543,10 +545,7 @@ static bool is_glossary_candidate(const std::string &key) {
     }
     if (!key.empty() && key[0] == '^') return false;
     if (!has_letter) return false;
-    for (const std::string &bad : s_glossary_blacklist) {
-        if (key == bad) return false;
-    }
-    return true;
+    return !s_glossary_blacklist.count(key);
 }
 
 
@@ -1224,7 +1223,10 @@ static int load_json_id_dict(const std::string &filepath,
     ** marks the file as English-checked (see translation_lookup_by_id_en); an
     ** older pack without it keeps the plain id behaviour. */
     if (doc.contains("templates") && doc["templates"].is_object()) {
+        static std::mutex mx;   /* the id files load side by side */
+        mx.lock();
         auto &tsink = s_id_templates[source];   /* exists (maybe empty) = checked */
+        mx.unlock();
         for (auto it = doc["templates"].begin(); it != doc["templates"].end(); ++it) {
             if (!it.value().is_string() || it.key().empty()) continue;
             tsink[it.key()] = normalize_whitespace(it.value().get<std::string>());
@@ -1714,38 +1716,59 @@ static const FillPlan *find_forward_pattern(const std::string &cased) {
     return it == s_forward_pattern.end() ? nullptr : &it->second;
 }
 
-static int load_json_translations(const std::string &filepath, bool is_base_items,
-                                  std::unordered_map<std::string, std::string> *sink = nullptr,
-                                  std::unordered_map<std::string, FillPlan> *pattern_sink = nullptr,
-                                  bool source_only = false,
-                                  const std::unordered_set<std::string> *exclude = nullptr,
-                                  const std::unordered_set<std::string> *exact_only = nullptr) {
-    /* source_only (meta.json "source_only"): the file feeds ONLY its source dictionary (exact
-    ** and pattern sinks); nothing reaches the merged map, forward patterns, reverse maps or the
-    ** glossary, so unmarked lookups and paste never see it.
-    ** exclude (display_exclude.json, this file's list): those keys skip every forward table,
-    ** merged and source copy alike (see s_display_exclude); reverse entries and the base-type
-    ** list are built as before.
-    ** exact_only (exact_only.json, this file's list): exact tables only (see s_exact_only). */
-    const bool merge = !source_only;
-    std::unordered_set<std::string> listed_hit;   /* listed keys that are keys of this file */
-    int twin_skipped = 0, line_skipped = 0;
-    std::unordered_set<std::string> eo_hit;       /* exact_only keys that are keys of this file */
-    int eo_twins = 0;
+/* One entry of a flat dictionary with everything that depends on the entry alone already worked
+** out. Files are prepared on their own threads; inserting stays in load order, one file at a time. */
+struct FlatEntry {
+    std::string key, full_key, full_value, clean_key, clean_value, norm_key, norm_value, fuzzy_value;
+    FillPlan    reverse_plan;   /* value -> key */
+    FillPlan    forward_plan;   /* key -> value */
+    bool        patterned = false;   /* a template, not only a literal */
+    bool        forward_ok = false;  /* every {N} the Chinese uses has a feed in the English */
+};
+struct FlatDoc {
+    bool                   ok = false;   /* opened, parsed, has "entries" */
+    bool                   is_base_items = false;
+    double                 parse_ms = 0;
+    std::vector<FlatEntry> entries;
+};
+
+static void prepare_flat_entry(FlatEntry &e, bool merge) {
+    e.clean_key = strip_brackets(e.full_key);
+    e.clean_value = strip_brackets(e.full_value);
+    /* pattern maps use the clean texts */
+    e.norm_value = normalize_whitespace(digits_to_hash(normalize_placeholders(e.clean_value)));
+    e.norm_key = normalize_whitespace(digits_to_hash(normalize_placeholders(e.clean_key)));
+    e.patterned = e.norm_value != e.clean_value || e.norm_key != e.clean_key;
+    e.fuzzy_value = merge ? normalize_chinese_synonyms(e.norm_value) : e.norm_value;
+    if (!e.patterned && e.fuzzy_value == e.norm_value) return;
+    const std::vector<TmplSlot> slots_key = template_slots(e.clean_key);
+    const std::vector<TmplSlot> slots_value = template_slots(e.clean_value);
+    if (merge) e.reverse_plan = build_fill_plan_slots(slots_value, slots_key, e.norm_key);
+    if (!e.patterned) return;
+    /* A forward pattern fills the Chinese {N} from the line's values. When the Chinese uses
+    ** a {N} the English key lacks, the only feed is a number the English wrote out as
+    ** wording -- an unverifiable guess, so no forward pattern is made (the exact entry is
+    ** still blocked by the placeholder guard at lookup time).
+    ** The test is a COUNT, not the numbering: only when the English has fewer placeholder
+    ** occurrences than the Chinese has distinct {N}. Enough placeholders numbered
+    ** differently (key {0} / value {1}: data renumbering slips) keep the pattern and its
+    ** in-order fallback. */
+    std::vector<int> key_ix;
+    normalize_placeholders(e.clean_key, &key_ix);
+    size_t key_ph = 0;
+    for (int n : key_ix) if (n >= 0) key_ph++;
+    e.forward_ok = key_ph >= placeholder_index_set(e.clean_value).size();
+    if (e.forward_ok) e.forward_plan = build_fill_plan_slots(slots_key, slots_value, e.norm_value);
+}
+
+static FlatDoc prepare_flat_dict(const std::string &filepath, bool merge) {
+    FlatDoc out;
     std::ifstream file(filepath, std::ios::binary);
-    if (!file.is_open()) return 0;
+    if (!file.is_open()) return out;
     /* 整檔讀進記憶體再解析:nlohmann 走 istream 是逐字元取,7 MB 的 stats.json
     ** 差了一倍。內容完全相同(binary 開檔,BOM 由 lexer 自己跳)。 */
     std::string raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     file.close();
-
-    /* bare file name, e.g. "stats.json" — recorded as the origin of every key
-    ** this call wins, so the trace can name who shadowed whom */
-    std::string origin = filepath;
-    {
-        size_t slash = origin.find_last_of("\\/");
-        if (slash != std::string::npos) origin = origin.substr(slash + 1);
-    }
 
     njson doc;
     const tr_clock::time_point t_parse = tr_clock::now();
@@ -1761,17 +1784,93 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
         ** almost never fires, so log here. */
         PobLog::Error("i18n", "dictionary file did not parse, its entries are all "
                               "missing: " + filepath + " - " + e.what());
-        return 0;
+        return out;
     }
 
-    s_init_stats.parse_ms += tr_ms_since(t_parse);
-    const tr_clock::time_point t_build = tr_clock::now();
+    out.parse_ms = tr_ms_since(t_parse);
 
-    if (!doc.contains("entries") || !doc["entries"].is_object()) return 0;
+    if (!doc.contains("entries") || !doc["entries"].is_object()) return out;
 
-    /* Check is_base_items flag from JSON (overrides parameter if present) */
-    if (doc.contains("is_base_items") && doc["is_base_items"].is_boolean()) {
-        is_base_items = doc["is_base_items"].get<bool>();
+    if (doc.contains("is_base_items") && doc["is_base_items"].is_boolean())
+        out.is_base_items = doc["is_base_items"].get<bool>();
+    const njson &entries = doc["entries"];
+    out.entries.reserve(entries.size());
+    for (auto &[key, val] : entries.items()) {
+        /* Support both flat ("key": "value") and structured ("key": {"翻譯": "value", ...}) formats */
+        std::string value;
+        std::string color_prefix;
+        if (val.is_string()) {
+            value = val.get<std::string>();
+        } else if (val.is_object()) {
+            /* Structured format: { "翻譯": "...", "色碼標籤": "^x...", "分類": "...", ... } */
+                if (val.contains("\xe7\xbf\xbb\xe8\xad\xaf")) {
+                auto &trans = val["\xe7\xbf\xbb\xe8\xad\xaf"];
+                if (!trans.is_string()) continue;
+                value = trans.get<std::string>();
+            } else {
+                continue;
+            }
+            /* Read color prefix if present */
+            if (val.contains("\xe8\x89\xb2\xe7\xa2\xbc\xe6\xa8\x99\xe7\xb1\xa4")) {
+                auto &clr = val["\xe8\x89\xb2\xe7\xa2\xbc\xe6\xa8\x99\xe7\xb1\xa4"];
+                if (clr.is_string()) {
+                    color_prefix = clr.get<std::string>();
+                }
+            }
+        } else {
+            continue;
+        }
+        if (key.empty() || value.empty()) continue;
+        /* Apply color prefix: prepend to both key and value for lookup matching.
+         * POB sends "^x7F7F7FArmour:" and expects "^x7F7F7F護甲:" back. */
+        FlatEntry e;
+        e.key = key;
+        e.full_key = color_prefix + key;
+        e.full_value = color_prefix + value;
+        out.entries.push_back(std::move(e));
+    }
+    const size_t n = out.entries.size();
+    const size_t parts = n < 2000 ? 1 : (std::max)(1u, (std::min)(8u, std::thread::hardware_concurrency()));
+    std::vector<std::future<void>> jobs;
+    for (size_t p = 1; p < parts; p++)
+        jobs.push_back(std::async(std::launch::async, [&out, merge, n, parts, p] {
+            for (size_t i = n * p / parts; i < n * (p + 1) / parts; i++) prepare_flat_entry(out.entries[i], merge);
+        }));
+    for (size_t i = 0; i < n / parts; i++) prepare_flat_entry(out.entries[i], merge);
+    for (auto &j : jobs) j.get();
+    out.ok = true;
+    return out;
+}
+
+/* The tables a flat dictionary feeds, in groups that never read each other: each lane walks every
+** file in load order on its own thread and writes only its group. */
+enum FlatLane { kLaneExact, kLaneReverse, kLaneReversePattern, kLaneForwardPattern, kLaneCount };
+
+static int load_json_translations(const std::string &filepath, const FlatDoc &doc, FlatLane lane,
+                                  std::unordered_map<std::string, std::string> *sink,
+                                  std::unordered_map<std::string, FillPlan> *pattern_sink,
+                                  bool source_only,
+                                  const std::unordered_set<std::string> *exclude,
+                                  const std::unordered_set<std::string> *exact_only) {
+    /* source_only (meta.json "source_only"): the file feeds ONLY its source dictionary (exact
+    ** and pattern sinks); nothing reaches the merged map, forward patterns, reverse maps or the
+    ** glossary, so unmarked lookups and paste never see it.
+    ** exclude (display_exclude.json, this file's list): those keys skip every forward table,
+    ** merged and source copy alike (see s_display_exclude); reverse entries and the base-type
+    ** list are built as before.
+    ** exact_only (exact_only.json, this file's list): exact tables only (see s_exact_only). */
+    const bool merge = !source_only;
+    std::unordered_set<std::string> listed_hit;   /* listed keys that are keys of this file */
+    int twin_skipped = 0, line_skipped = 0;
+    std::unordered_set<std::string> eo_hit;       /* exact_only keys that are keys of this file */
+    int eo_twins = 0;
+    if (!doc.ok) return 0;
+    /* bare file name, e.g. "stats.json" — recorded as the origin of every key
+    ** this call wins, so the trace can name who shadowed whom */
+    std::string origin = filepath;
+    {
+        size_t slash = origin.find_last_of("\\/");
+        if (slash != std::string::npos) origin = origin.substr(slash + 1);
     }
 
     /* Entries GGG ships as ONE string containing its own "\n". The game and a pasted item show
@@ -1816,32 +1915,10 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
     };
 
     int count = 0;
-    for (auto &[key, val] : doc["entries"].items()) {
-        /* Support both flat ("key": "value") and structured ("key": {"翻譯": "value", ...}) formats */
-        std::string value;
-        std::string color_prefix;
-        if (val.is_string()) {
-            value = val.get<std::string>();
-        } else if (val.is_object()) {
-            /* Structured format: { "翻譯": "...", "色碼標籤": "^x...", "分類": "...", ... } */
-                if (val.contains("\xe7\xbf\xbb\xe8\xad\xaf")) {
-                auto &trans = val["\xe7\xbf\xbb\xe8\xad\xaf"];
-                if (!trans.is_string()) continue;
-                value = trans.get<std::string>();
-            } else {
-                continue;
-            }
-            /* Read color prefix if present */
-            if (val.contains("\xe8\x89\xb2\xe7\xa2\xbc\xe6\xa8\x99\xe7\xb1\xa4")) {
-                auto &clr = val["\xe8\x89\xb2\xe7\xa2\xbc\xe6\xa8\x99\xe7\xb1\xa4"];
-                if (clr.is_string()) {
-                    color_prefix = clr.get<std::string>();
-                }
-            }
-        } else {
-            continue;
-        }
-        if (key.empty() || value.empty()) continue;
+    for (const FlatEntry &e : doc.entries) {
+        const std::string &key = e.key, &full_key = e.full_key, &full_value = e.full_value,
+                          &clean_key = e.clean_key, &clean_value = e.clean_value,
+                          &norm_key = e.norm_key, &norm_value = e.norm_value;
         bool fwd = true;
         if (exclude) {
             if (exclude->count(key)) {
@@ -1865,17 +1942,9 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
             }
         }
 
-        /* Apply color prefix: prepend to both key and value for lookup matching.
-         * POB sends "^x7F7F7FArmour:" and expects "^x7F7F7F護甲:" back. */
-        std::string full_key = color_prefix.empty() ? key : (color_prefix + key);
-        std::string full_value = color_prefix.empty() ? value : (color_prefix + value);
-
-        std::string clean_key = strip_brackets(full_key);
-        std::string clean_value = strip_brackets(full_value);
-
         /* Insert-or-overwrite (last wins, as always) in ONE hash lookup; the
         ** duplicate diagnostic reads the old value before it is replaced. */
-        if (merge && fwd) {
+        if (lane == kLaneExact && merge && fwd) {
             auto [it, inserted] = s_translations.try_emplace(full_key, full_value);
             if (!inserted) {
                 if (it->second != full_value) {
@@ -1889,19 +1958,28 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
             if (eo) s_exact_only_keys.insert(full_key);
             else s_exact_only_keys.erase(full_key);
         }
-        if (sink && fwd) (*sink)[full_key] = full_value;
-        if (merge) {
-            /* Chinese without markup answers with the markup-free English */
-            s_reverse[full_value] = clean_value == full_value ? clean_key : full_key;
-            s_reverse_origin[full_value] = origin;
-            /* a bracket-stripped copy replaces an existing entry only where markup is native (game_rules.h) */
-            if (clean_value != full_value && (s_rules->stripped_reverse_wins || !s_reverse.count(clean_value))) {
-                s_reverse[clean_value] = clean_key;
-                s_reverse_origin[clean_value] = origin;
+        if (lane == kLaneExact && sink && fwd) (*sink)[full_key] = full_value;
+        if (lane == kLaneReverse && merge) {
+            /* item-specific flavour key "<title> ‖ <line>" (gen_unique_flavour OWN_SEP): pasting the
+            ** Chinese back gives the English line, not the key */
+            static const char kOwnSep[] = " \xe2\x80\x96 ";
+            const size_t own = key.find(kOwnSep);
+            if (own != std::string::npos) {
+                s_reverse[full_value] = key.substr(own + sizeof(kOwnSep) - 1);
+                s_reverse_origin[full_value] = origin;
+            } else {
+                /* Chinese without markup answers with the markup-free English */
+                s_reverse[full_value] = clean_value == full_value ? clean_key : full_key;
+                s_reverse_origin[full_value] = origin;
+                /* a bracket-stripped copy replaces an existing entry only where markup is native (game_rules.h) */
+                if (clean_value != full_value && (s_rules->stripped_reverse_wins || !s_reverse.count(clean_value))) {
+                    s_reverse[clean_value] = clean_key;
+                    s_reverse_origin[clean_value] = origin;
+                }
             }
         }
 
-        if (merge && is_base_items) {
+        if (lane == kLaneReverse && merge && doc.is_base_items) {
             s_reverse_bases[clean_value] = clean_key;
             /* Item.lua strips any " (...)" from the base name before appending it to the title,
             ** so the clean form is what reaches us; the full key is recorded too, at no cost. */
@@ -1923,67 +2001,23 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
             continue;
         }
 
-        /* Build pattern maps (use clean keys without color prefix for pattern matching) */
-        std::string norm_value = normalize_whitespace(digits_to_hash(normalize_placeholders(clean_value)));
-        std::string norm_key = normalize_whitespace(digits_to_hash(normalize_placeholders(clean_key)));
-        /* 兩個樣板的槽位各算一次,給下面最多三份計畫共用(template_slots 是純函式,
-        ** 結果與每次重算逐位元相同)。 */
-        std::vector<TmplSlot> slots_key, slots_value;
-        bool slots_done = false;
-        auto ensure_slots = [&]() {
-            if (slots_done) return;
-            slots_done = true;
-            slots_key = template_slots(clean_key);
-            slots_value = template_slots(clean_value);
-        };
-        FillPlan reverse_plan;   /* value → key,norm_value 與 fuzzy_value 共用 */
-        bool reverse_plan_done = false;
-        auto ensure_reverse_plan = [&]() {
-            if (reverse_plan_done) return;
-            reverse_plan_done = true;
-            ensure_slots();
-            reverse_plan = build_fill_plan_slots(slots_value, slots_key, norm_key);
-        };
-        if (norm_value != clean_value || norm_key != clean_key) {
-            if (merge) {
-                ensure_reverse_plan();
-                s_reverse_pattern[norm_value] = reverse_plan;
+        if (e.patterned) {
+            if (lane == kLaneReversePattern && merge) {
+                s_reverse_pattern[norm_value] = e.reverse_plan;
                 s_reverse_pattern_origin[norm_value] = origin;
-                register_compact_pattern(norm_value, reverse_plan, origin);
-            } else {
-                ensure_slots();
+                register_compact_pattern(norm_value, e.reverse_plan, origin);
             }
-            /* A forward pattern fills the Chinese {N} from the line's values. When the Chinese uses
-            ** a {N} the English key lacks, the only feed is a number the English wrote out as
-            ** wording -- an unverifiable guess, so no forward pattern is made (the exact entry is
-            ** still blocked by the placeholder guard at lookup time).
-            ** The test is a COUNT, not the numbering: only when the English has fewer placeholder
-            ** occurrences than the Chinese has distinct {N}. Enough placeholders numbered
-            ** differently (key {0} / value {1}: data renumbering slips) keep the pattern and its
-            ** in-order fallback. */
-            bool fwd_ok = true;
-            {
-                std::vector<int> key_ix;
-                normalize_placeholders(clean_key, &key_ix);
-                size_t key_ph = 0;
-                for (int n : key_ix) if (n >= 0) key_ph++;
-                if (key_ph < placeholder_index_set(clean_value).size()) fwd_ok = false;
-            }
-            if (fwd_ok) {
-                std::string fwd_key = to_ascii_lower(norm_key);
-                FillPlan fwd_plan = build_fill_plan_slots(slots_key, slots_value, norm_value);
+            if (lane == kLaneForwardPattern && e.forward_ok) {
                 /* Source copy follows the merged map's rule here: overwrite. */
-                if (pattern_sink && fwd) (*pattern_sink)[fwd_key] = fwd_plan;
-                if (merge && fwd) put_forward_pattern(norm_key, std::move(fwd_plan), /*overwrite=*/true);
+                if (pattern_sink && fwd) (*pattern_sink)[to_ascii_lower(norm_key)] = e.forward_plan;
+                if (merge && fwd) put_forward_pattern(norm_key, FillPlan(e.forward_plan), /*overwrite=*/true);
             }
         }
-        std::string fuzzy_value = merge ? normalize_chinese_synonyms(norm_value) : norm_value;
-        if (fuzzy_value != norm_value) {
+        if (lane == kLaneReversePattern && e.fuzzy_value != norm_value) {
             /* 同一份計畫:模糊化只改查表用的鍵,不動槽位順序(synonyms.json 的規則
             ** 都不會刪掉 '#',所以模糊鍵命中時輸入的格數仍與樣板一致)。 */
-            ensure_reverse_plan();
-            s_reverse_pattern[fuzzy_value] = reverse_plan;
-            s_reverse_pattern_origin[fuzzy_value] = origin;
+            s_reverse_pattern[e.fuzzy_value] = e.reverse_plan;
+            s_reverse_pattern_origin[e.fuzzy_value] = origin;
         }
 
         /* Per-line registration for entries carrying GGG's own newline. */
@@ -2003,25 +2037,27 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
                     ** (an unlisted multi-line key must not bring it back) */
                     const bool line_fwd = fwd && !(exclude && exclude->count(k));
                     if (fwd && !line_fwd) line_skipped++;
-                    if (line_fwd && merge && !s_translations.count(k)) {
+                    if (lane == kLaneExact && line_fwd && merge && !s_translations.count(k)) {
                         s_translations[k] = v;
                     }
                     /* The source copy ignores the merged map but keeps the merged rule inside the
                     ** file: a derived line never replaces an existing entry, and a later
                     ** purpose-built entry overwrites it. Same as the pattern sink below. */
-                    if (line_fwd && sink && !sink->count(k)) (*sink)[k] = v;
-                    if (merge && !s_reverse.count(v)) {
+                    if (lane == kLaneExact && line_fwd && sink && !sink->count(k)) (*sink)[k] = v;
+                    if (lane == kLaneReverse && merge && !s_reverse.count(v)) {
                         s_reverse[v] = k;
                         s_reverse_origin[v] = origin;
                     }
+                    if (lane != kLaneReversePattern && lane != kLaneForwardPattern) continue;
                     std::string nv = normalize_whitespace(digits_to_hash(normalize_placeholders(v)));
                     std::string nk = normalize_whitespace(digits_to_hash(normalize_placeholders(k)));
                     if (nv != v || nk != k) {
-                        if (merge && !s_reverse_pattern.count(nv)) {
+                        if (lane == kLaneReversePattern && merge && !s_reverse_pattern.count(nv)) {
                             s_reverse_pattern[nv] = build_fill_plan(v, k, nk);
                             s_reverse_pattern_origin[nv] = origin;
                             register_compact_pattern(nv, s_reverse_pattern[nv], origin);
                         }
+                        if (lane != kLaneForwardPattern) continue;
                         std::string lk = to_ascii_lower(nk);
                         if (line_fwd && merge) put_forward_pattern(nk, build_fill_plan(k, v, nv), /*overwrite=*/false);
                         /* Source copy keeps this spot's rule too: first one wins. */
@@ -2034,7 +2070,8 @@ static int load_json_translations(const std::string &filepath, bool is_base_item
         count++;
     }
 
-    s_init_stats.build_ms += tr_ms_since(t_build);
+    if (lane != kLaneExact) return count;   /* one lane reports for the file */
+    s_init_stats.parse_ms += doc.parse_ms;
     s_init_stats.files++;
     if (exclude) {
         /* what the list actually touched in THIS file: a source-only file never merges (only its
@@ -2129,7 +2166,7 @@ static bool load_json_meta(const std::string &filepath,
     if (doc.contains("glossary_blacklist") && doc["glossary_blacklist"].is_array()) {
         for (auto &item : doc["glossary_blacklist"]) {
             if (item.is_string())
-                s_glossary_blacklist.push_back(item.get<std::string>());
+                s_glossary_blacklist.insert(item.get<std::string>());
         }
     }
 
@@ -2472,40 +2509,56 @@ static bool try_load_json(const std::string &base_dir) {
     int fileCount = 0;
     DictSwitches switches;
     switches.read();
+    const auto is_source_only = [&](const std::string &name) {
+        return std::find(source_dicts.begin(), source_dicts.end(), name) != source_dicts.end() ||
+               std::find(source_only.begin(), source_only.end(), name) != source_only.end();
+    };
+    const auto is_flat = [](const std::string &name) {
+        if (name == kStatDictFile || name == kStatWrapperFile) return false;
+        for (const SourceDict &sd : kIdDicts) if (name == sd.file) return false;
+        return true;
+    };
+    /* The loops below decide, in load order, what each flat file feeds and start reading it; the
+    ** lanes then insert. The stat / id / group files own their tables: whole loads run beside. */
+    struct FlatJob {
+        std::string filename;
+        std::shared_future<FlatDoc> doc;
+        std::unordered_map<std::string, std::string> *sink;
+        std::unordered_map<std::string, FillPlan> *pattern_sink;
+        bool source_only, in_load_order;
+    };
+    std::vector<FlatJob> flat_jobs;
+    const auto add_flat = [&](const std::string &name, std::unordered_map<std::string, std::string> *sink,
+                              std::unordered_map<std::string, FillPlan> *pattern_sink, bool only_source, bool in_order) {
+        flat_jobs.push_back({ name, std::async(std::launch::async, prepare_flat_dict, json_dir + name, !only_source).share(),
+                              sink, pattern_sink, only_source, in_order });
+    };
+    std::future<int> groups;
+    if (source_lookup) groups = std::async(std::launch::async, load_json_group_catalog, json_dir + kGroupFile);
+    struct OwnTable { std::string filename; bool in_load_order; std::future<int> count; };
+    std::vector<OwnTable> own_tables;
+    const auto load_own_table = [&](const std::string &name, bool in_load_order) {
+        for (OwnTable &o : own_tables) if (o.filename == name) o.count.wait();   /* listed twice */
+        std::future<int> fut;
+        if (name == kStatDictFile) {
+            fut = std::async(std::launch::async, load_json_stat_dict, json_dir + name);
+        } else if (name == kStatWrapperFile) {
+            fut = std::async(std::launch::async, load_json_stat_wrappers, json_dir + name);
+        } else {
+            for (const SourceDict &sd : kIdDicts)
+                if (name == sd.file)
+                    fut = std::async(std::launch::async, load_json_id_dict, json_dir + name,
+                                     std::ref(s_id_dicts[sd.name]), std::string(sd.name));
+        }
+        own_tables.push_back({ name, in_load_order, std::move(fut) });
+    };
     for (auto &filename : load_order) {
         if (switches.skip(filename)) continue;
-        std::string filepath = json_dir + filename;
-        /* The stat file never merges (its keys are stat ids): index it only
+        /* Id-keyed files (stat ids, ids) never merge: their own table and nowhere else, and only
         ** when something could ask, i.e. with source_lookup. */
-        if (filename == kStatDictFile || filename == kStatWrapperFile) {
-            if (!source_lookup) continue;
-            int count = filename == kStatDictFile ? load_json_stat_dict(filepath)
-                                                  : load_json_stat_wrappers(filepath);
-            if (count > 0) {
-                totalEntries += count;
-                fileCount++;
-            }
+        if (!is_flat(filename)) {
+            if (source_lookup) load_own_table(filename, /*in_load_order=*/true);
             continue;
-        }
-        /* Id-keyed files go to their own table and nowhere else. */
-        {
-            const SourceDict *idd = nullptr;
-            for (const SourceDict &sd : kIdDicts)
-                if (filename == sd.file) { idd = &sd; break; }
-            if (idd) {
-                /* Without source_lookup nothing can ever ask for an id: skip
-                ** the file (it never merges either way). */
-                if (!source_lookup) continue;
-                int count = load_json_id_dict(filepath, s_id_dicts[idd->name], idd->name);
-                if (count > 0) {
-                    snprintf(msg, sizeof(msg), "[pob-proxy] Loaded %d id entries from %s\n",
-                             count, filename.c_str());
-                    OutputDebugStringA(msg);
-                    totalEntries += count;
-                    fileCount++;
-                }
-                continue;
-            }
         }
         /* Files backing a source dictionary get a second copy of their own entries, untouched by
          * later files. Without source_lookup only gems (exact entries) can be selected, so no
@@ -2534,21 +2587,10 @@ static bool try_load_json(const std::string &base_dir) {
             PobLog::Diag("i18n", std::string(filename) + " is listed in both load_order and "
                                  "source_dicts; loaded as source-only (not merged)");
         }
-        const bool only_source = in_source_dicts ||
-            std::find(source_only.begin(), source_only.end(), filename) != source_only.end();
+        const bool only_source = is_source_only(filename);
         /* source-only with nowhere to go (no flag, not gems): nothing to load */
         if (only_source && !sink) continue;
-        int count = load_json_translations(filepath, false, sink, pattern_sink, only_source,
-                                           key_list_for(s_display_exclude, filename),
-                                           key_list_for(s_exact_only, filename));
-        switches.loaded(filename, count);
-        if (count > 0) {
-            snprintf(msg, sizeof(msg), "[pob-proxy] Loaded %d entries from %s\n",
-                     count, filename.c_str());
-            OutputDebugStringA(msg);
-            totalEntries += count;
-            fileCount++;
-        }
+        add_flat(filename, sink, pattern_sink, only_source, /*in_order=*/true);
     }
 
     /* source_dicts: never merged. Files also in load_order were handled above (as source-only);
@@ -2557,40 +2599,59 @@ static bool try_load_json(const std::string &base_dir) {
         if (!source_lookup) break;
         if (std::find(load_order.begin(), load_order.end(), filename) != load_order.end())
             continue;
-        std::string filepath = json_dir + filename;
-        const SourceDict *idd = nullptr;
-        for (const SourceDict &sd : kIdDicts)
-            if (filename == sd.file) { idd = &sd; break; }
-        int count = 0;
-        if (filename == kStatDictFile) {
-            count = load_json_stat_dict(filepath);
-        } else if (filename == kStatWrapperFile) {
-            count = load_json_stat_wrappers(filepath);
-        } else if (idd) {
-            count = load_json_id_dict(filepath, s_id_dicts[idd->name], idd->name);
-        } else {
-            const SourceDict *src = nullptr;
-            for (const SourceDict &sd : kSourceDicts)
-                if (filename == sd.file) { src = &sd; break; }
-            if (!src) continue;   /* no source owns it: nothing could ever read it */
-            s_source_cache[src->name];
-            s_item_title_source_cache[src->name];
-            count = load_json_translations(filepath, false, &s_sources[src->name],
-                                           &s_source_patterns[src->name], /*source_only=*/true,
-                                           key_list_for(s_display_exclude, filename),
-                                           key_list_for(s_exact_only, filename));
+        if (!is_flat(filename)) {
+            load_own_table(filename, /*in_load_order=*/false);
+            continue;
         }
-        if (count > 0) {
-            snprintf(msg, sizeof(msg), "[pob-proxy] Loaded %d source-only entries from %s\n",
-                     count, filename.c_str());
+        const SourceDict *src = nullptr;
+        for (const SourceDict &sd : kSourceDicts)
+            if (filename == sd.file) { src = &sd; break; }
+        if (!src) continue;   /* no source owns it: nothing could ever read it */
+        s_source_cache[src->name];
+        s_item_title_source_cache[src->name];
+        add_flat(filename, &s_sources[src->name], &s_source_patterns[src->name],
+                 /*only_source=*/true, /*in_order=*/false);
+    }
+    {
+        const tr_clock::time_point t_build = tr_clock::now();
+        std::vector<int> counts(flat_jobs.size(), 0);
+        const auto run_lane = [&](FlatLane lane) {
+            for (size_t i = 0; i < flat_jobs.size(); i++) {
+                const FlatJob &j = flat_jobs[i];
+                const int n = load_json_translations(json_dir + j.filename, j.doc.get(), lane, j.sink, j.pattern_sink,
+                                                     j.source_only, key_list_for(s_display_exclude, j.filename),
+                                                     key_list_for(s_exact_only, j.filename));
+                if (lane == kLaneExact) counts[i] = n;
+            }
+        };
+        std::vector<std::future<void>> lanes;
+        for (int l = 1; l < kLaneCount; l++) lanes.push_back(std::async(std::launch::async, run_lane, (FlatLane)l));
+        run_lane(kLaneExact);
+        for (auto &l : lanes) l.get();
+        for (size_t i = 0; i < flat_jobs.size(); i++) {
+            const FlatJob &j = flat_jobs[i];
+            if (j.in_load_order) switches.loaded(j.filename, counts[i]);
+            if (counts[i] <= 0) continue;
+            snprintf(msg, sizeof(msg), "[pob-proxy] Loaded %d %sentries from %s\n", counts[i],
+                     j.in_load_order ? "" : "source-only ", j.filename.c_str());
             OutputDebugStringA(msg);
+            if (j.in_load_order) totalEntries += counts[i];
             fileCount++;
         }
+        s_init_stats.build_ms = tr_ms_since(t_build);   /* waiting for the files to be prepared included */
+    }
+    for (OwnTable &o : own_tables) {
+        const int count = o.count.get();
+        if (count <= 0) continue;
+        snprintf(msg, sizeof(msg), "[pob-proxy] Loaded %d id entries from %s\n", count, o.filename.c_str());
+        OutputDebugStringA(msg);
+        if (o.in_load_order) totalEntries += count;
+        fileCount++;
     }
     /* The line-group catalog: loaded by name (like synonyms.json), only when
     ** something could ask for it -- every lookup it serves needs source_lookup. */
     if (source_lookup) {
-        const int gc = load_json_group_catalog(json_dir + kGroupFile);
+        const int gc = groups.get();
         if (gc > 0) {
             snprintf(msg, sizeof(msg), "[pob-proxy] Loaded %d line groups from %s\n", gc, kGroupFile);
             OutputDebugStringA(msg);
@@ -2666,8 +2727,8 @@ void translation_init(void) {
 }
 
 void translation_init_async(void) {
+    if (s_initialized) return;   /* done, or on its way since RunLuaFileAsWin */
     translation_wait_ready();
-    if (s_initialized) return;
     s_initialized = true;
     s_ready.store(false, std::memory_order_release);
     s_init_stats = {};
@@ -5137,9 +5198,14 @@ static std::vector<LineKind> classify_lines(const std::vector<std::string> &line
             for (size_t s = last_mech + 1; s < sections.size(); s++) {
                 if (sections[s].empty()) continue;
                 if (kinds[sections[s][0]] != LineKind::Unknown) continue;
+                /* unique_flavour.json (2026-12) puts flavour in the dictionary too: a line
+                 * known only from there is still flavour, not description. */
                 bool all_known = true;
-                for (size_t idx : sections[s])
+                for (size_t idx : sections[s]) {
                     if (!s_reverse.count(lines[idx])) { all_known = false; break; }
+                    auto o = s_reverse_origin.find(lines[idx]);
+                    if (o != s_reverse_origin.end() && o->second == "unique_flavour.json") { all_known = false; break; }
+                }
                 LineKind k = all_known ? LineKind::Description
                            : is_unique ? LineKind::Flavour
                                        : LineKind::Unknown;
@@ -5352,6 +5418,20 @@ static std::string reverse_one_line_impl(const std::string &line_in, LineKind ki
         /* Only strip if it's in the middle (not at end — that's handled by strip_suffix) */
         if (aug_pos != std::string::npos && aug_pos + aug_len < core.size()) {
             core = core.substr(0, aug_pos) + core.substr(aug_pos + aug_len);
+        }
+    }
+
+    /* 3a'. 3.30 advanced copy marks a hidden range with a literal "(...)" right after the
+     * word it qualifies ("喚醒幽魂(...)的最大數量加倍", "大(...)範圍內的天賦"); 3.29 wrote the
+     * range out in full-width parens. No dictionary key contains "(...)" and POB's English
+     * parser does not read it either, so drop it and look the plain line up. */
+    {
+        static const char kEllipsis[] = "(...)";
+        size_t p;
+        while ((p = core.find(kEllipsis)) != std::string::npos) {
+            size_t b = p, e = p + sizeof(kEllipsis) - 1;
+            if (b > 0 && core[b - 1] == ' ' && (e >= core.size() || core[e] == ' ')) b--;
+            core.erase(b, e - b);
         }
     }
 

@@ -7,6 +7,7 @@
 
 #include "system/win/sys_local.h"
 #include "startup_trace.h"
+#include "translation_manager.h"
 #if 0
 #pragma comment(lib, "winmm")
 #pragma comment(lib, "opengl32")
@@ -89,6 +90,8 @@ extern "C" SIMPLEGRAPHIC_DLL_PUBLIC int RunLuaFileAsWin(int argc, char** argv)
 	// Startup timeline for the engine child (PobTools\startup_engine.txt).
 	startup_trace_begin("engine");
 	startup_trace_mark("RunLuaFileAsWin entered");
+
+	translation_init_async(); // 0.5-0.8 s of work; InitAPI joins in if it is still at it
 
 	sys_main_c* sys = new sys_main_c;
 

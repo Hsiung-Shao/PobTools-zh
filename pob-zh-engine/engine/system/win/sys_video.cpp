@@ -123,7 +123,7 @@ sys_video_c::sys_video_c(sys_IMain* sysHnd)
 		platformType = GLFW_ANGLE_PLATFORM_TYPE_D3D11;
 #endif
 	glfwInitHint(GLFW_ANGLE_PLATFORM_TYPE, platformType);
-	glfwInit();
+	if (!sys->headless) glfwInit(); // ~50 ms, and there is no window; the clipboard calls it when used
 }
 
 sys_video_c::~sys_video_c()

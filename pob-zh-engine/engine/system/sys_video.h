@@ -82,7 +82,7 @@ public:
 	int appearanceRedrawFrames = 0;
 	// Frame-rate caps for the POB window (host/pob_frame_cap.h), fps, 0 = none.
 	// POB_ZH_FPS_FG / POB_ZH_FPS_BG at window creation, a WM_APP message live.
-	int fpsForeground = 60;
+	int fpsForeground = 144;
 	int fpsBackground = 15;
 	// The monitor refresh rate at window creation (0 = unknown) and the native
 	// window handle (HWND on Windows), for the frame cap and the performance log.

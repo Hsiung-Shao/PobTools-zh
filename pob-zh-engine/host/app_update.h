@@ -212,6 +212,7 @@ private:
 	std::atomic<bool> transUpdates_{ true };    // see SetTranslationUpdates
 	std::atomic<bool> betaChannel_{ false };    // see SetBetaChannel
 	bool appOffered_ = false;                   // worker only: the last check put an app release on offer
+	std::atomic<bool> seenNewerApp_{ false };   // see SeenNewerApp; read by RequestCheck on the main thread
 
 	std::mutex cmdMx_;
 	std::condition_variable cmdCv_;
@@ -277,6 +278,12 @@ bool ShouldAutoApplyApp(const AutoApplyInputs& in);
 // fresh check when nothing is on offer, or when a back-to-stable offer is still
 // on screen after the beta line was switched on again.
 bool MustRecheckBeforeApply(bool appOffered, bool offerIsBack, bool betaOn);
+
+// The last successful check saw an app release newer than this build (issue #18):
+// a background check must not be throttled then. Otherwise a download that failed
+// (network dropped) leaves the offer recorded as "checked today", and the next
+// launch shows no update for 24 hours.
+bool SeenNewerApp(const std::string& latestSeen, const std::string& localVer);
 
 // "data-3" -> 3. False for anything else, including "v0.19.0" and "data-" — the
 // Data 線 must never mistake an app tag for a data tag.

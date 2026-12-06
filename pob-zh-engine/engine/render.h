@@ -42,6 +42,7 @@ enum r_texFlag_e {
 	TF_NOMIPMAP	= 0x02,	// No mipmaps
 	TF_NEAREST	= 0x04,	// Use nearest-pixel magnification instead of linear
 	TF_ASYNC	= 0x08, // Load asynchronously
+	TF_LAZY		= 0x10, // Load on first use
 };
 
 // Blend modes

@@ -19,7 +19,7 @@
 
 namespace PobFrameCap {
 
-constexpr int kDefaultForegroundFps = 60;
+constexpr int kDefaultForegroundFps = 144; // at most the monitor refresh: more would only cost power
 constexpr int kDefaultBackgroundFps = 15;
 constexpr int kMaxFps = 1000;              // anything above is treated as "no cap"
 constexpr double kPresentKeepAlive = 1.0;  // seconds: present at least this often

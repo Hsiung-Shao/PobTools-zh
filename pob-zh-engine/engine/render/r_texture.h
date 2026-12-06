@@ -38,6 +38,7 @@ public:
 	std::unique_ptr<image_c> img;
 	GLenum target{};
 	size_t stackLayers = 1;
+	bool deferred = false; // size known from the header, pixels follow on a worker; Bind() waits for them
 
 	r_tex_c(class r_ITexManager* manager, std::string_view fileName, int flags);
 	r_tex_c(class r_ITexManager* manager, std::unique_ptr<image_c> img, int flags);
@@ -55,6 +56,7 @@ public:
 	static void PerformUpload(r_tex_c*);
 
 private:
+	bool	ReadSize();
 	class t_manager_c* manager;
 	class r_renderer_c* renderer;
 	void	Init(class r_ITexManager* manager, std::string_view fileName, int flags);

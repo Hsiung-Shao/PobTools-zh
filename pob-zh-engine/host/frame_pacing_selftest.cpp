@@ -151,9 +151,9 @@ int RunFramePacingSelfTest(const std::wstring& exeDir)
 		p.BeginFrame(in.now);
 		p.ShouldRender(in, &f.data);
 		check("P4b input: fast cadence", p.Fast());
-		check("P4c fast wait is the 60 Hz frame minus the time the frame took",
+		check("P4c fast wait is one 144 Hz frame minus the time the frame took",
 		      Near(p.WaitSeconds(10.1 + 0.005), kActiveWait - 0.005), std::to_string(p.WaitSeconds(10.105)));
-		check("P4d a frame slower than 60 Hz waits nothing", Near(p.WaitSeconds(10.1 + 0.03), 0.0));
+		check("P4d a frame slower than that waits nothing", Near(p.WaitSeconds(10.1 + 0.03), 0.0));
 		in.activity = false;
 		in.now = 10.1 + kActiveTail - 0.05;
 		p.BeginFrame(in.now);

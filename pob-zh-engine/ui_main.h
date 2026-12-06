@@ -76,7 +76,9 @@ public:
 
 	void	RenderInit(r_featureFlag_e features);
 	void	ScriptInit();
-	void	ScriptShutdown();
+	// finalExit: the process is about to end, so the dictionaries and the Lua
+	// heap (half a second to free) are left for the system to take back.
+	void	ScriptShutdown(bool finalExit = false);
 	// Headless only: load Data\bridge\bridge.lua (path from POB_ZH_BRIDGE) after
 	// the inject script, and hand queued host requests to its dispatcher.
 	void	HeadlessLoadBridge();

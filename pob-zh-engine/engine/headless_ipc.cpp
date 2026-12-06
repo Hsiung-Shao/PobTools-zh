@@ -3,7 +3,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <json.hpp>
+
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -13,6 +17,7 @@ namespace HeadlessIpc {
 namespace {
 
 std::mutex g_inMutex;
+std::condition_variable g_inReady; // a line was queued, or the host is gone
 std::deque<std::string> g_inQueue;
 std::atomic<bool> g_hostGone{false};
 std::atomic<bool> g_active{false};
@@ -41,10 +46,13 @@ void ReaderProc()
 			if (line.empty()) continue;
 			std::lock_guard<std::mutex> lock(g_inMutex);
 			g_inQueue.push_back(std::move(line));
+			g_inReady.notify_one();
 		}
 		partial.erase(0, start);
 	}
+	std::lock_guard<std::mutex> lock(g_inMutex);
 	g_hostGone = true;
+	g_inReady.notify_one();
 }
 
 } // namespace
@@ -110,6 +118,12 @@ bool Pop(std::string& line)
 	return true;
 }
 
+void WaitForWork(unsigned ms)
+{
+	std::unique_lock<std::mutex> lock(g_inMutex);
+	g_inReady.wait_for(lock, std::chrono::milliseconds(ms), [] { return !g_inQueue.empty() || g_hostGone; });
+}
+
 bool HostGone() { return g_hostGone; }
 
 void Send(const std::string& json)
@@ -134,28 +148,8 @@ void Send(const std::string& json)
 
 std::string Quote(const std::string& s)
 {
-	std::string out;
-	out.reserve(s.size() + 2);
-	out.push_back('"');
-	for (unsigned char c : s) {
-		switch (c) {
-		case '"': out += "\\\""; break;
-		case '\\': out += "\\\\"; break;
-		case '\n': out += "\\n"; break;
-		case '\r': out += "\\r"; break;
-		case '\t': out += "\\t"; break;
-		default:
-			if (c < 0x20) {
-				char hex[8];
-				snprintf(hex, sizeof(hex), "\\u%04x", c);
-				out += hex;
-			} else {
-				out.push_back((char)c);
-			}
-		}
-	}
-	out.push_back('"');
-	return out;
+	// replace: a message with half a character in it must still be valid JSON for the host
+	return nlohmann::json(s).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 void SendEvent(const char* event, const std::string& dataJson)

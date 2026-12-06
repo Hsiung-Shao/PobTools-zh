@@ -129,7 +129,7 @@ static const wchar_t* kDataStampRel = L"Data\\translations_version.json";
 	X(kMsgNoSignature,     u8"發佈缺少簽章，已拒絕安裝")                        \
 	X(kMsgSigBad,          u8"發佈簽章驗證失敗，已拒絕安裝")                    \
 	X(kMsgManifestBad,     u8"發佈清單無效或與版本不符")                        \
-	X(kMsgSizeMismatch,    u8"下載檔案大小不符")                                \
+	X(kMsgSizeMismatch,    u8"下載檔案大小不符")                                	X(kMsgManifestFetch,   u8"無法下載發佈清單（網路連線失敗？），請稍後重試")  \
 	/* 失敗與阻擋 */                                                            \
 	X(kMsgPobRunning,      u8"POB 執行中，請先關閉所有 POB 視窗")                \
 	X(kMsgHashMismatch,    u8"下載檔案雜湊值不符（下載損毀？）")                 \
@@ -536,6 +536,17 @@ bool MustRecheckBeforeApply(bool appOffered, bool offerIsBack, bool betaOn)
 	return !appOffered || (offerIsBack && betaOn);
 }
 
+static bool parse_app_version(const std::string& s, std::tuple<int, int, int>* base, bool* isBeta);
+static bool starts_with(const std::string& s, const char* prefix);
+
+bool SeenNewerApp(const std::string& latestSeen, const std::string& localVer)
+{
+	std::tuple<int, int, int> seen, local;
+	if (!parse_app_version(latestSeen, &seen, nullptr)) return false;
+	if (!parse_app_version(localVer, &local, nullptr)) return false;
+	return seen > local;
+}
+
 bool ShouldAutoApplyApp(const AutoApplyInputs& in)
 {
 	if (!in.settingOn) return false;
@@ -576,6 +587,7 @@ void AppUpdater::loadState()
 			// 不是這一版寫的狀態 = 剛換過程式(更新是舊程序套用的,舊程式碼不會替新版
 			// 清檢查時間)。新版可能正是解鎖某份資料包的那一版,所以一啟動就要檢查。
 			if (v.value("stateApp", std::string()) != POBTOOLS_VERSION_STRING) lastCheckUtc_ = 0;
+			seenNewerApp_ = SeenNewerApp(latestSeen_, POBTOOLS_VERSION_STRING);
 		} catch (...) {
 			// corrupt record reads as "never checked": forces a fresh check
 			appliedTrans_.clear();
@@ -634,8 +646,9 @@ void AppUpdater::RequestCheck(CheckReason reason)
 	if (!worker_.joinable()) return;
 	const bool userAsked = (reason == CheckReason::UserAsked);
 	static const long long kDay = 24ll * 3600 * 10'000'000; // FILETIME is 100ns units
-	if (!userAsked && lastCheckUtc_ > 0 && now_filetime() - lastCheckUtc_ < kDay)
-		return; // throttled: checked within the last day
+	if (!userAsked && lastCheckUtc_ > 0 && now_filetime() - lastCheckUtc_ < kDay &&
+	    !seenNewerApp_.load())
+		return; // throttled: checked within the last day and nothing was left to install
 	{
 		std::lock_guard<std::mutex> lk(cmdMx_);
 		cmdQ_.push_back(userAsked ? Cmd::CheckLoud : Cmd::Check);
@@ -945,6 +958,12 @@ bool AppUpdater::resolveSignedAsset(const SignedManifestRef& ref, const std::str
 
 	// manifest 與簽章本身不能用雜湊驗(那個雜湊要從哪來?),它們的完整性完全
 	// 來自簽章。所以這兩個下載刻意繞過 downloadAsset 的必填雜湊。
+	// A manifest that could not be FETCHED is not a manifest that is missing.
+	// Reporting a dropped connection as "release has no signature" made a
+	// network blip look like a broken release, and classed it as a trust failure
+	// that never fixes itself (issue #18). Only a 404/410 for an asset the release
+	// lists is "missing"; everything else is the network and worth retrying.
+	bool netFail = false;
 	auto fetchSmall = [&](const std::string& url, std::vector<unsigned char>* buf) {
 		std::wstring host, path;
 		if (!split_https_url(url, &host, &path)) return false;
@@ -952,6 +971,7 @@ bool AppUpdater::resolveSignedAsset(const SignedManifestRef& ref, const std::str
 		std::string e;
 		if (!c.Get(path, *buf, &e, &stop_)) {
 			log_line(exeDir_, "manifest fetch failed: " + e + " — " + url);
+			if (!starts_with(e, "HTTP 404") && !starts_with(e, "HTTP 410")) netFail = true;
 			return false;
 		}
 		// 4 MB 是一個「不可能是 manifest」的界線。沒有它,一個被換成 2GB 的
@@ -966,7 +986,7 @@ bool AppUpdater::resolveSignedAsset(const SignedManifestRef& ref, const std::str
 
 	std::vector<unsigned char> body, sigRaw;
 	if (!fetchSmall(ref.url, &body) || !fetchSmall(ref.sigUrl, &sigRaw)) {
-		if (err) *err = kMsgNoSignature;
+		if (err) *err = netFail ? kMsgManifestFetch : kMsgNoSignature;
 		return false;
 	}
 
@@ -1421,6 +1441,7 @@ bool AppUpdater::doCheck(std::string* err, bool userAsked)
 
 	latest_ = rel;
 	latestSeen_ = rel.appVer;
+	seenNewerApp_ = SeenNewerApp(latestSeen_, POBTOOLS_VERSION_STRING);
 	{
 		std::lock_guard<std::mutex> lk(stMx_);
 		st_.latestAppVer = rel.appVer;
@@ -2975,13 +2996,86 @@ int RunAppUpdateSelfTest(const std::wstring& exeDir)
 		const char* trust[] = { kMsgNoSignature, kMsgSigBad, kMsgManifestBad };
 		const char* transient[] = { kMsgHashMismatch, kMsgSizeMismatch, kMsgNoDataAsset,
 		                            kMsgNoDataRelease, kMsgDataPackBad, kMsgBadReleaseList,
-		                            kMsgPobRunning, kMsgNoDiskSpace, "" };
+		                            kMsgPobRunning, kMsgNoDiskSpace, kMsgManifestFetch, "" };
 		std::string bad;
 		for (const char* m : trust)
 			if (!IsTrustFailure(m)) bad += std::string(" missed:") + m;
 		for (const char* m : transient)
 			if (IsTrustFailure(m)) bad += std::string(" false-positive:") + m;
 		check(bad.empty(), ("T20 trust failures are surfaced, transient ones stay quiet" +
+		                    (bad.empty() ? std::string() : (" --" + bad))).c_str());
+	}
+
+	// T68 (issue #18): a manifest that could not be fetched because the network
+	// dropped is a network failure, not "release has no signature". Before, the
+	// retry after a dropped download said 發佈缺少簽章 -- reproduced live with a
+	// relay that cut the connection mid-download.
+	{
+		std::string bad;
+		AppUpdater u;
+		u.exeDir_ = root + L"\\t68\\";
+		SHCreateDirectoryExW(nullptr, u.exeDir_.c_str(), nullptr);
+		AppUpdater::SignedManifestRef ref;
+		ref.url = "https://github.com/o/r/releases/download/v9.9.9/PobTools-manifest-v9.9.9.json";
+		ref.sigUrl = ref.url + ".sig";
+		ref.tag = "v9.9.9";
+		auto run = [&](const std::string& failWith) {
+			HttpSetTestSource([failWith](const std::wstring&, const std::wstring&, std::vector<unsigned char>& out,
+			                             std::string* err, const std::atomic<bool>*) {
+				out.clear();
+				if (err) *err = failWith;
+				return false;
+			});
+			std::string sha, e;
+			unsigned long long size = 0;
+			const bool ok = u.resolveSignedAsset(ref, "PobTools-update-9.9.9.zip", "", &sha, &size, &e);
+			HttpSetTestSource(nullptr);
+			return ok ? std::string("ACCEPTED") : e;
+		};
+		const std::string drop = run(u8"連線失敗（網路無法使用？）: /x");
+		if (drop != kMsgManifestFetch) bad += " dropped-connection:" + drop;
+		if (IsTrustFailure(drop)) bad += " dropped-connection-is-trust";
+		const std::string reset = run(u8"讀取回應失敗");
+		if (reset != kMsgManifestFetch) bad += " reset-mid-read:" + reset;
+		const std::string cdn = run("HTTP 503: /x");
+		if (cdn != kMsgManifestFetch) bad += " cdn-503:" + cdn;
+		const std::string gone = run("HTTP 404: /x");
+		if (gone != kMsgNoSignature) bad += " missing-asset:" + gone;
+		check(bad.empty(), ("T68 manifest fetch: network failures are retryable, a 404 is a missing signature" +
+		                    (bad.empty() ? std::string() : (" --" + bad))).c_str());
+	}
+
+	// T69 (issue #18): a background check is not throttled while a newer app was
+	// seen and not installed -- the failed download must not hide the offer for a day.
+	{
+		std::string bad;
+		if (!SeenNewerApp("1.8.16", "1.8.15")) bad += " patch-newer";
+		if (!SeenNewerApp("1.9.0", "1.8.15")) bad += " minor-newer";
+		if (SeenNewerApp("1.8.15", "1.8.15")) bad += " same";
+		if (SeenNewerApp("1.8.14", "1.8.15")) bad += " older";
+		if (SeenNewerApp("1.8.15", "1.8.15-beta-abcdef1")) bad += " stable-of-own-beta";
+		if (!SeenNewerApp("1.8.16", "1.8.15-beta-abcdef1")) bad += " stable-over-beta";
+		if (SeenNewerApp("", "1.8.15")) bad += " never-checked";
+		if (SeenNewerApp("garbage", "1.8.15")) bad += " garbage";
+		// end to end through the persisted state: a recorded check + a newer
+		// latestSeen must still let RequestCheck(Background) through
+		{
+			AppUpdater a;
+			a.exeDir_ = root + L"\\t69\\";
+			SHCreateDirectoryExW(nullptr, a.exeDir_.c_str(), nullptr);
+			a.lastCheckUtc_ = now_filetime();
+			a.latestSeen_ = "99.0.0";
+			a.saveState();
+			AppUpdater b;
+			b.exeDir_ = a.exeDir_;
+			b.loadState();
+			if (!b.seenNewerApp_.load()) bad += " not-restored-from-state";
+			a.latestSeen_ = POBTOOLS_VERSION_STRING;
+			a.saveState();
+			b.loadState();
+			if (b.seenNewerApp_.load()) bad += " current-still-pending";
+		}
+		check(bad.empty(), ("T69 a seen-but-not-installed app update bypasses the daily throttle" +
 		                    (bad.empty() ? std::string() : (" --" + bad))).c_str());
 	}
 

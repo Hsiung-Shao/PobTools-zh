@@ -135,7 +135,7 @@ struct Window {
 				payload = new std::string(line);
 			} else {
 				// A stray print from POB's Lua (or a crash dump): still worth showing.
-				payload = new std::string(json{ {"event", "host.stray"}, {"data", json{ {"line", line} }} }.dump());
+				payload = new std::string(ModernUiStrayEvent(line));
 			}
 			if (!PostMessageW(h, WM_CHILD_LINE, 0, (LPARAM)payload)) delete payload;
 		});

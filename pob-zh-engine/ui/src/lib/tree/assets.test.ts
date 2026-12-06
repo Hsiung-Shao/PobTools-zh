@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ART_SCALE, Sprites, type SpriteManifest } from "./assets";
 
 const manifest: SpriteManifest = {
@@ -30,5 +30,23 @@ describe("hostUrl", () => {
     const base = { game: "poe2", locale: "zh-rTW", exeDir: "", pobDir: "", version: "t" };
     expect(hostUrl("pob", "TreeData/a.png", { ...base, hosts: { app: "app.pobtools", pob: "pob.pobtools", data: "d", fonts: "f" } })).toBe("https://pob.pobtools/TreeData/a.png");
     expect(hostUrl("cache", "tree/x-1.png", { ...base, hosts: { app: "a", pob: "p", data: "d", fonts: "f", cache: "http://127.0.0.1:5000/t/abc/~cache" } })).toBe("http://127.0.0.1:5000/t/abc/~cache/tree/x-1.png");
+  });
+});
+
+describe("Sprites.load", () => {
+  it("同版本沿用已解碼的圖,引擎重啟或缺圖時重新載入", async () => {
+    const { bridge } = await import("$lib/bridge");
+    let missing: string[] = [];
+    const asked = vi.spyOn(bridge, "call").mockImplementation(async () => ({ ...manifest, missingSheets: missing }) as never);
+    const noop = () => {};
+    const first = await Sprites.load("3_29", noop);
+    expect(await Sprites.load("3_29", noop)).toBe(first);
+    expect(asked).toHaveBeenCalledTimes(1);
+    (bridge as unknown as { receive(raw: string): void }).receive(JSON.stringify({ event: "hello", data: {} }));
+    expect(await Sprites.load("3_29", noop)).not.toBe(first);
+    missing = ["gone.png"];
+    const lacking = await Sprites.load("3_28", noop);
+    expect(await Sprites.load("3_28", noop)).not.toBe(lacking);
+    asked.mockRestore();
   });
 });

@@ -132,6 +132,12 @@ bool ModernUiRecordGate(const std::wstring& exeDir, const std::wstring& pobDir, 
 	return true;
 }
 
+std::string ModernUiStrayEvent(const std::string& line)
+{
+	// replace: this runs on the child's reader thread, where a throw ends the whole window
+	return json{ {"event", "host.stray"}, {"data", json{ {"line", line} }} }.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 void StopHeadlessChild(std::unique_ptr<HeadlessProc::Child>& child)
 {
 	if (child) {

@@ -21,6 +21,7 @@
   import { prefs } from "$lib/prefs.svelte";
   import { pobRuns } from "$lib/pobtext";
   import { buildModel, isLocked, UNSEEN_PATH_NODE, type TreeData, type TreeModel, type TreeNode } from "$lib/tree/model";
+  import { hoverRegion, MARK_PX, nodeReach, PaintPlan, type Rect } from "$lib/tree/repaint";
   import { Sprites, ART_SCALE } from "$lib/tree/assets";
   import PobText from "$lib/ui/PobText.svelte";
   import Select from "$lib/ui/Select.svelte";
@@ -31,12 +32,13 @@
   let searchEl = $state<HTMLInputElement | null>(null);
 
   let data: TreeData | null = null;
-  let model = $state<TreeModel | null>(null);
+  // raw: these three are only ever replaced whole, and a proxy on them costs two thirds of every paint
+  let model = $state.raw<TreeModel | null>(null);
   let sprites: Sprites | null = null;
   let dynKey = "";
   let loadError = $state<string | null>(null);
   let artMissing = $state(false);
-  let tree = $state<TreeState | null>(null);
+  let tree = $state.raw<TreeState | null>(null);
 
   // camera -- restored from the module memo below, so a remount (F2 re-keys the
   // whole page) does not throw the user back to the middle of the tree.
@@ -48,7 +50,7 @@
   let dpr = 1;
 
   // hover
-  let hover = $state<TreeNode | null>(null);
+  let hover = $state.raw<TreeNode | null>(null);
   let hoverPath = $state<Set<number>>(new Set());
   let hoverDep = $state<Set<number>>(new Set());
   let hoverCost = $state<number | null>(null);
@@ -75,7 +77,7 @@
   }
 
   /** Show Node Power (TreeTab's heat map + Power Report). */
-  let power = $state<NodePower | null>(null);
+  let power = $state.raw<NodePower | null>(null);
   let powerBusy = $state(false);
   let powerStat = $state("");
   let powerDepth = $state("5");
@@ -185,24 +187,47 @@
     pal.search = v("--warn", pal.search);
   }
 
-  let dirty = true;
+  const plan = new PaintPlan();
   let raf = 0;
   const repaint = () => {
-    dirty = true;
+    plan.all();
+    if (!raf) raf = requestAnimationFrame(paint);
+  };
+  /** The hover changed: only what it lit before and lights now needs drawing. */
+  let litIds: number[] = [];
+  const repaintHover = () => {
+    plan.hover(litIds);
+    litIds = [...(hover ? [hover.id] : []), ...hoverPath, ...hoverDep];
+    plan.hover(litIds);
+    // a socket draws its radius rings and tints, the Oracle's node reveals others
+    if (now.hover?.kind === "socket" || hover?.kind === "socket" || now.unseenPreview !== unseenPreview) plan.all();
     if (!raf) raf = requestAnimationFrame(paint);
   };
 
   const toScreen = (x: number, y: number): [number, number] => [(x - cx) * zoom + w / 2, (y - cy) * zoom + h / 2];
   const toWorld = (sx: number, sy: number): [number, number] => [(sx - w / 2) / zoom + cx, (sy - h / 2) / zoom + cy];
 
+  // Everything reactive one paint reads, read once: a signal read per node per frame
+  // is most of what is left of a frame's script time.
+  const now = {} as {
+    allocated: Set<number>; hover: TreeNode | null; hoverPath: Set<number>; hoverDep: Set<number>;
+    overrides: NonNullable<TreeState["overrides"]>; radiusTint: Map<number, string>; comparing: boolean;
+    compareSet: Set<number>; matches: Set<number>; currentAsc: string | null; currentClass: string | null;
+    socketMap: Map<number, TreeSocket>; jewelRadius: NonNullable<TreeState["jewelRadius"]>; tree: TreeState | null;
+    nodeModes: NonNullable<TreeState["nodeModes"]>; power: NodePower | null; unseenPreview: boolean;
+  };
+  function snapshot() {
+    Object.assign(now, { allocated, hover, hoverPath, hoverDep, overrides, radiusTint, comparing, compareSet, matches, currentAsc, currentClass, socketMap, jewelRadius, tree, nodeModes, power, unseenPreview });
+  }
+
   type State = "alloc" | "path" | "unalloc";
   function stateOf(n: TreeNode): State {
-    if (allocated.has(n.id) || hover?.id === n.id) return "alloc";
-    if (hoverPath.has(n.id)) return "path";
+    if (now.allocated.has(n.id) || now.hover?.id === n.id) return "alloc";
+    if (now.hoverPath.has(n.id)) return "path";
     return "unalloc";
   }
   function iconOf(n: TreeNode, alloc: boolean): string | undefined {
-    const ov = overrides[String(n.id)];
+    const ov = now.overrides[String(n.id)];
     if (ov?.icon) return ov.icon;
     const r = n.raw;
     if (n.kind === "mastery") return alloc ? r.activeIcon : r.inactiveIcon ?? r.icon;
@@ -215,25 +240,51 @@
   // --- paint -----------------------------------------------------------------
   function paint() {
     raf = 0;
-    if (!dirty || !canvas || !model) return;
-    dirty = false;
+    if (!canvas || !model) return;
+    const todo = plan.take();
+    if (!todo) return;
+    snapshot();
+    let part: Rect | null = null;
+    if (todo !== "all") {
+      const r = hoverRegion(model, todo, now.allocated, { cx, cy, zoom, w, h, dpr });
+      if (!r) return;
+      if (r !== "all") part = r;
+    }
+    const W = w;
+    const H = h;
+    const isLockedNow = (n: TreeNode) => isLocked(n.raw, now.allocated, now.unseenPreview);
+    const modeNow = (id: number) => now.nodeModes[String(id)] ?? 0;
+    const toScreen = (x: number, y: number): [number, number] => [(x - cx) * zoom + W / 2, (y - cy) * zoom + H / 2];
     const M = model;
     const S = sprites;
     const ctx = canvas.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
-    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+    if (part) {
+      ctx.beginPath();
+      ctx.rect(part.x, part.y, part.w, part.h);
+      ctx.clip();
+    }
+    ctx.clearRect(0, 0, W, H);
     ctx.globalAlpha = treeAlpha;
     ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, W, H);
     ctx.globalAlpha = 1;
 
     const pad = 3000 * zoom;
-    const x0 = cx - (w / 2 + pad) / zoom;
-    const x1 = cx + (w / 2 + pad) / zoom;
-    const y0 = cy - (h / 2 + pad) / zoom;
-    const y1 = cy + (h / 2 + pad) / zoom;
+    const v = part ?? { x: 0, y: 0, w: W, h: H };
+    const x0 = cx + (v.x - W / 2 - pad) / zoom;
+    const x1 = cx + (v.x + v.w - W / 2 + pad) / zoom;
+    const y0 = cy + (v.y - H / 2 - pad) / zoom;
+    const y1 = cy + (v.y + v.h - H / 2 + pad) / zoom;
     const visible = (x: number, y: number) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+    // Nodes know how far their art reaches; the 3000 above is for group plates, and at
+    // the usual zoom it draws more than twice the nodes that are on screen.
+    const nodeVisible = (n: TreeNode) => {
+      const m = 3000 - nodeReach(n) - MARK_PX / zoom;
+      return n.x >= x0 + m && n.x <= x1 - m && n.y >= y0 + m && n.y <= y1 - m;
+    };
 
     if (S && M.poe2) {
       // PoE2 PassiveTreeView:Draw: background, the class plate (with its
@@ -241,13 +292,13 @@
       // BGTree, then every ascendancy plate (the current one lit).
       // the tree's own tiled backdrop: what "Tree backdrop" fades (as in the classic window)
       ctx.globalAlpha = treeAlpha;
-      S.cover(ctx, "Background2", w, h, 96);
+      S.cover(ctx, "Background2", W, H, 96);
       ctx.globalAlpha = 1;
-      const cls = M.classes.find((c) => c.name === currentClass);
+      const cls = M.classes.find((c) => c.name === now.currentClass);
       const bg = cls?.background;
       if (cls && bg) {
         const [bx, by] = toScreen(bg.x, bg.y);
-        const ascArt = currentAsc ? bg.ascendancies.find((a) => a.key === currentAsc)?.image : undefined;
+        const ascArt = now.currentAsc ? bg.ascendancies.find((a) => a.key === now.currentAsc)?.image : undefined;
         S.draw(ctx, ascArt ?? bg.image, bx, by, bg.w * zoom, bg.h * zoom);
         const start = cls.startNodeId != null ? M.nodes.get(cls.startNodeId) : undefined;
         if (start && bg.active) {
@@ -261,11 +312,11 @@
       }
       for (const c of M.classes) {
         for (const a of c.background?.ascendancies ?? []) {
-          if (a.replaceBy && a.replaceBy === currentAsc) continue;
-          if (a.replace && a.key !== currentAsc) continue;
+          if (a.replaceBy && a.replaceBy === now.currentAsc) continue;
+          if (a.replace && a.key !== now.currentAsc) continue;
           if (!visible(a.x, a.y)) continue;
           const [ax, ay] = toScreen(a.x, a.y);
-          ctx.globalAlpha = a.key === currentAsc ? 1 : 0.5;
+          ctx.globalAlpha = a.key === now.currentAsc ? 1 : 0.5;
           S.draw(ctx, a.image, ax, ay, a.w * zoom, a.h * zoom);
         }
       }
@@ -278,10 +329,10 @@
       // notable glows and group centre images sit under the connectors
       if (zoom > 0.03) {
         for (const n of M.nodes.values()) {
-          const eff = overrides[String(n.id)]?.effect ?? n.raw.effectImage;
+          const eff = now.overrides[String(n.id)]?.effect ?? n.raw.effectImage;
           const d = n.raw.draw;
-          if (!eff || !visible(n.x, n.y) || locked(n)) continue;
-          const lit = allocated.has(n.id) || hoverPath.has(n.id);
+          if (!eff || !nodeVisible(n) || isLockedNow(n)) continue;
+          const lit = now.allocated.has(n.id) || now.hoverPath.has(n.id);
           const hw = (n.kind === "image" ? d?.w : d?.ew) ?? 0;
           const hh = (n.kind === "image" ? d?.h : d?.eh) ?? 0;
           if (!hw) continue;
@@ -294,10 +345,10 @@
     } else if (S) {
       // the tree's own tiled backdrop: what "Tree backdrop" fades (as in the classic window)
       ctx.globalAlpha = treeAlpha;
-      S.cover(ctx, "Background2", w, h, 96);
+      S.cover(ctx, "Background2", W, H, 96);
       ctx.globalAlpha = 1;
       // class illustration + group rings + class start plates (POB's layer order)
-      const cls = M.classes.find((c) => c.name === currentClass);
+      const cls = M.classes.find((c) => c.name === now.currentClass);
       if (cls?.art && visible(cls.art.x, cls.art.y)) {
         const [ax, ay] = toScreen(cls.art.x, cls.art.y);
         S.drawArt(ctx, cls.art.name, ax, ay, zoom);
@@ -312,19 +363,19 @@
         const n = M.nodes.get(c.startNodeId);
         if (!n || !visible(n.x, n.y)) continue;
         const [sx, sy] = toScreen(n.x, n.y);
-        S.drawArt(ctx, c.name === currentClass && n.raw.startArt ? n.raw.startArt : "PSStartNodeBackgroundInactive", sx, sy, zoom);
+        S.drawArt(ctx, c.name === now.currentClass && n.raw.startArt ? n.raw.startArt : "PSStartNodeBackgroundInactive", sx, sy, zoom);
       }
       for (const p of M.plates) {
         if (!visible(p.x, p.y)) continue;
         const [px, py] = toScreen(p.x, p.y);
-        ctx.globalAlpha = p.asc === currentAsc ? 1 : 0.4;
+        ctx.globalAlpha = p.asc === now.currentAsc ? 1 : 0.4;
         S.drawArt(ctx, p.art, px, py, zoom);
       }
       ctx.globalAlpha = 1;
       // mastery / tattoo glows sit under the connectors
       if (zoom > 0.05) {
         for (const n of M.nodes.values()) {
-          const eff = overrides[String(n.id)]?.effect ?? (n.kind === "mastery" && allocated.has(n.id) ? n.raw.effectImage : undefined);
+          const eff = now.overrides[String(n.id)]?.effect ?? (n.kind === "mastery" && now.allocated.has(n.id) ? n.raw.effectImage : undefined);
           if (!eff || !visible(n.x, n.y)) continue;
           const [sx, sy] = toScreen(n.x, n.y);
           S.drawArt(ctx, eff, sx, sy, zoom);
@@ -339,20 +390,20 @@
       const a = M.nodes.get(e.a)!;
       const b = M.nodes.get(e.b)!;
       if (!visible(a.x, a.y) && !visible(b.x, b.y)) continue;
-      if (locked(a) || locked(b)) continue;
-      const aa = allocated.has(a.id);
-      const ab = allocated.has(b.id);
+      if (isLockedNow(a) || isLockedNow(b)) continue;
+      const aa = now.allocated.has(a.id);
+      const ab = now.allocated.has(b.id);
       let st: Style = "dim";
-      if (hoverDep.size && hoverDep.has(a.id) && hoverDep.has(b.id)) st = "dep";
+      if (now.hoverDep.size && now.hoverDep.has(a.id) && now.hoverDep.has(b.id)) st = "dep";
       else if (aa && ab) {
-        const m = e.asc ? 0 : modeOf(a.id) || modeOf(b.id);
+        const m = e.asc ? 0 : modeNow(a.id) || modeNow(b.id);
         st = m === 1 ? "set1" : m === 2 ? "set2" : "alloc";
       }
-      else if (hoverPath.size) {
-        const on = (n: TreeNode) => n.id === hover?.id || hoverPath.has(n.id) || allocated.has(n.id);
+      else if (now.hoverPath.size) {
+        const on = (n: TreeNode) => n.id === now.hover?.id || now.hoverPath.has(n.id) || now.allocated.has(n.id);
         if (on(a) && on(b)) st = "path";
       }
-      if (st === "dim" && e.asc && e.asc !== currentAsc) st = "dim";
+      if (st === "dim" && e.asc && e.asc !== now.currentAsc) st = "dim";
       let list = buckets.get(st);
       if (!list) buckets.set(st, (list = []));
       list.push(e);
@@ -406,7 +457,7 @@
     // start (not search hits) leave earlier.
     const overlays = (n: TreeNode, sx: number, sy: number, half: number, alloc: boolean) => {
       // Show Node Power: POB tints unallocated nodes by their power
-      if (power && !alloc) {
+      if (now.power && !alloc) {
         const col = heatColor(n.id);
         if (col) {
           ctx.beginPath();
@@ -416,8 +467,8 @@
         }
       }
       // Compare (TreeTab's Compare tick): only in the other tree / only in this one
-      if (comparing) {
-        const inCompare = compareSet.has(n.id);
+      if (now.comparing) {
+        const inCompare = now.compareSet.has(n.id);
         if (inCompare !== alloc) {
           ctx.beginPath();
           ctx.arc(sx, sy, Math.max(half, 20 * zoom) + 3, 0, Math.PI * 2);
@@ -426,7 +477,7 @@
           ctx.stroke();
         }
       }
-      if (matches.has(n.id)) {
+      if (now.matches.has(n.id)) {
         ctx.beginPath();
         ctx.arc(sx, sy, Math.max(half, 24 * zoom) + 5, 0, Math.PI * 2);
         ctx.strokeStyle = pal.search;
@@ -435,12 +486,12 @@
       }
     };
     for (const n of M.nodes.values()) {
-      if (!visible(n.x, n.y) || n.kind === "classStart" || locked(n)) continue;
+      if (!nodeVisible(n) || n.kind === "classStart" || isLockedNow(n)) continue;
       const [sx, sy] = toScreen(n.x, n.y);
-      const alloc = allocated.has(n.id);
+      const alloc = now.allocated.has(n.id);
       const st = stateOf(n);
       const half = n.size * zoom;
-      const foreign = n.asc !== null && n.asc !== currentAsc;
+      const foreign = n.asc !== null && n.asc !== now.currentAsc;
       ctx.globalAlpha = foreign ? 0.55 : 1;
 
       if (!S) {
@@ -460,7 +511,7 @@
           continue;
         }
         // hovering a jewel socket tints the nodes in its radius (as the PoE1 branch does)
-        const tint = radiusTint.get(n.id);
+        const tint = now.radiusTint.get(n.id);
         if (tint && !alloc && d.ow) {
           ctx.beginPath();
           ctx.arc(sx, sy, d.ow * zoom * 0.9, 0, Math.PI * 2);
@@ -472,22 +523,21 @@
         if (n.kind === "socket") {
           const fr = n.raw.frames?.[st];
           if (fr && d.w) S.draw(ctx, fr, sx, sy, d.w * zoom, (d.h ?? d.w) * zoom);
-          const sk = socketMap.get(n.id);
+          const sk = now.socketMap.get(n.id);
           if (alloc && sk?.overlay && d.ow) S.draw(ctx, sk.overlay, sx, sy, d.ow * zoom, (d.oh ?? d.ow) * zoom);
         } else {
-          if (showIcons && d.w) {
-            const icon = iconOf(n, alloc);
-            if (icon && S.draw(ctx, icon, sx, sy, d.w * zoom, (d.h ?? d.w) * zoom) && !alloc && hover?.id !== n.id) {
+          const fr = n.raw.frames?.[st];
+          const icon = showIcons && d.w ? iconOf(n, alloc) : undefined;
+          const whole = st === "unalloc" && icon && fr && d.w && d.ow
+            && S.drawNode(ctx, sx, sy, zoom, icon, false, d.w, d.h ?? d.w, true, fr, d.ow, d.oh ?? d.ow);
+          if (!whole && icon && d.w) {
+            if (S.draw(ctx, icon, sx, sy, d.w * zoom, (d.h ?? d.w) * zoom) && !alloc && now.hover?.id !== n.id) {
               // PassiveTreeView:LessLuminance on unallocated art
-              ctx.beginPath();
-              ctx.arc(sx, sy, d.w * zoom, 0, Math.PI * 2);
-              ctx.fillStyle = "rgba(0,0,0,0.45)";
-              ctx.fill();
+              S.dim(ctx, sx, sy, d.w * zoom);
             }
           }
-          const fr = n.raw.frames?.[st];
-          if (fr && d.ow) S.draw(ctx, fr, sx, sy, d.ow * zoom, (d.oh ?? d.ow) * zoom);
-          const m = alloc && !n.asc ? modeOf(n.id) : 0;
+          if (!whole && fr && d.ow) S.draw(ctx, fr, sx, sy, d.ow * zoom, (d.oh ?? d.ow) * zoom);
+          const m = alloc && !n.asc ? modeNow(n.id) : 0;
           if (m && d.ow) {
             ctx.beginPath();
             ctx.arc(sx, sy, d.ow * zoom * 0.8, 0, Math.PI * 2);
@@ -497,7 +547,7 @@
           }
         }
         ctx.globalAlpha = 1;
-        if (hoverDep.has(n.id) && hover?.id !== n.id) {
+        if (now.hoverDep.has(n.id) && now.hover?.id !== n.id) {
           ctx.beginPath();
           ctx.arc(sx, sy, Math.max(half, 3), 0, Math.PI * 2);
           ctx.fillStyle = "rgba(255,107,107,0.35)";
@@ -515,13 +565,13 @@
         const icon = iconOf(n, alloc);
         if (icon) {
           const r = S.rect(icon);
-          if (r) S.draw(ctx, icon, sx, sy, r.w * ART_SCALE * zoom, r.h * ART_SCALE * zoom, !alloc && hover?.id !== n.id);
+          if (r) S.draw(ctx, icon, sx, sy, r.w * ART_SCALE * zoom, r.h * ART_SCALE * zoom, !alloc && now.hover?.id !== n.id);
         }
         ctx.globalAlpha = 1;
         overlays(n, sx, sy, half, alloc);
         continue;
       }
-      const tint = radiusTint.get(n.id);
+      const tint = now.radiusTint.get(n.id);
       if (tint && !alloc) {
         ctx.beginPath();
         ctx.arc(sx, sy, Math.max(half * 0.9, 3), 0, Math.PI * 2);
@@ -534,24 +584,23 @@
         // frame, then the socketed jewel's overlay (PassiveTreeView:Draw, GetJewelSocketOverlay)
         const fr = n.raw.frames?.[st];
         if (fr) S.drawArt(ctx, fr, sx, sy, zoom);
-        const sk = socketMap.get(n.id);
+        const sk = now.socketMap.get(n.id);
         if (alloc && sk?.overlay) S.drawArt(ctx, sk.overlay, sx, sy, zoom);
         ctx.globalAlpha = 1;
         overlays(n, sx, sy, half, alloc);
         continue;
       }
-      if (showIcons) {
-        const icon = iconOf(n, alloc);
-        if (icon) {
-          const r = S.rect(icon, !alloc);
-          if (r) S.draw(ctx, icon, sx, sy, r.w * ART_SCALE * zoom, r.h * ART_SCALE * zoom, !alloc);
-        }
-      }
       const fr = n.raw.frames?.[st];
-      if (fr) S.drawArt(ctx, fr, sx, sy, zoom);
+      const icon = showIcons ? iconOf(n, alloc) : undefined;
+      const ri = icon ? S.rect(icon, !alloc) : undefined;
+      const rf = fr ? S.rect(fr) : undefined;
+      const whole = st === "unalloc" && icon && fr && ri && rf
+        && S.drawNode(ctx, sx, sy, zoom, icon, true, ri.w * ART_SCALE, ri.h * ART_SCALE, false, fr, (rf.ow ?? rf.w) * ART_SCALE, (rf.oh ?? rf.h) * ART_SCALE);
+      if (!whole && icon && ri) S.draw(ctx, icon, sx, sy, ri.w * ART_SCALE * zoom, ri.h * ART_SCALE * zoom, !alloc);
+      if (!whole && fr) S.drawArt(ctx, fr, sx, sy, zoom);
       ctx.globalAlpha = 1;
 
-      if (hoverDep.has(n.id) && hover?.id !== n.id) {
+      if (now.hoverDep.has(n.id) && now.hover?.id !== n.id) {
         ctx.beginPath();
         ctx.arc(sx, sy, Math.max(half, 3), 0, Math.PI * 2);
         ctx.fillStyle = "rgba(255,107,107,0.35)";
@@ -564,16 +613,16 @@
     // jewel radii (PassiveTreeView:Draw's socket pass, above the nodes):
     // every radius while a socket is hovered, the socketed jewel's own ring
     // once allocated. Charm sockets and the inner cluster sockets get none.
-    if (S && tree) {
-      for (const sk of tree.sockets) {
+    if (S && now.tree) {
+      for (const sk of now.tree.sockets) {
         if (sk.charm || (sk.expansion && sk.expansionSize !== 2)) continue;
         const n = M.nodes.get(sk.nodeId);
         if (!n || !visible(n.x, n.y)) continue;
         const [sx, sy] = toScreen(n.x, n.y);
-        if (hover?.id === n.id) {
+        if (now.hover?.id === n.id) {
           const thread = sk.radiusLabel === "Variable";
           ctx.lineWidth = Math.max(1.5, 5 * zoom);
-          for (const rad of jewelRadius) {
+          for (const rad of now.jewelRadius) {
             if (thread ? rad.inner === 0 : rad.inner !== 0) continue;
             ctx.strokeStyle = pobColor(rad.col);
             ctx.beginPath();
@@ -586,8 +635,8 @@
             }
           }
         }
-        if (allocated.has(n.id) && sk.radiusIndex) {
-          const rad = jewelRadius[sk.radiusIndex - 1];
+        if (now.allocated.has(n.id) && sk.radiusIndex) {
+          const rad = now.jewelRadius[sk.radiusIndex - 1];
           if (!rad) continue;
           const outer = rad.outer * zoom;
           const inner = rad.inner * zoom * 1.06;
@@ -603,6 +652,7 @@
         }
       }
     }
+    ctx.restore();
   }
 
   /** PassiveTree's nodesInRadius, for the hovered socket: first radius (in POB's order) each node falls in. */
@@ -904,13 +954,13 @@
           infoCache.set(key, info);
           hoverInfo = info;
           if (jewel) hoverJewel = { name: sk?.nameZh || sk?.name || "", lines: jewel.lines };
-          repaint();
+          repaintHover();
         } catch {
           /* engine busy or node vanished */
         }
       }, 40);
     }
-    repaint();
+    repaintHover();
   }
   // PassiveTreeView's trace mode: the first hover seeds the path POB would
   // take, each further hover of a linked node extends it (or trims back to it).

@@ -387,11 +387,13 @@ bool sys_main_c::IsKeyDown(byte k)
 
 void sys_main_c::ClipboardCopy(const char* str)
 {
+	glfwInit(); // no-op once done
 	glfwSetClipboardString(nullptr, str);
 }
 
 char* sys_main_c::ClipboardPaste()
 {
+	glfwInit();
 	return AllocString(glfwGetClipboardString(nullptr));
 }
 
@@ -726,9 +728,9 @@ bool sys_main_c::Run(int argc, char** argv)
 			HangWatch::Beat();
 			if (headless) {
 				// No window: nothing to poll, nothing that can ask to close. The
-				// host closing our stdin is the close request. Pace at 50 ms --
-				// enough to pump POB's update-check subscript and answer requests
-				// promptly, cheap enough to idle for hours (the 12-hour re-check
+				// host closing our stdin is the close request. A request wakes the
+				// loop at once; with none, 50 ms is enough to pump POB's update-check
+				// subscript and cheap enough to idle for hours (the 12-hour re-check
 				// in Launch.lua only needs OnFrame to run at all).
 				if (HeadlessIpc::HostGone()) {
 					Exit();
@@ -738,7 +740,7 @@ bool sys_main_c::Run(int argc, char** argv)
 				if (threadError) {
 					Error(threadError);
 				}
-				Sleep(50);
+				HeadlessIpc::WaitForWork(50);
 				continue;
 			}
 			if (minimized) {

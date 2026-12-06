@@ -20,3 +20,6 @@ bool ModernUiPathUnderPob(const std::wstring& pobDir, const std::wstring& path);
 // A child line that is the bridge's `gate_result`: parsed into `v` and written to bridge_gate.json. False = not that line.
 bool ModernUiRecordGate(const std::wstring& exeDir, const std::wstring& pobDir, const std::string& line, BridgeGate::Verdict& v);
 void StopHeadlessChild(std::unique_ptr<HeadlessProc::Child>& child);
+
+// The host.stray event for a child line that is not JSON (a Lua print, a crash dump, cut-off text).
+std::string ModernUiStrayEvent(const std::string& line);

@@ -8,6 +8,7 @@
 
 #include "headless_proc.h"
 #include "modern_ui_browser.h"
+#include "modern_ui_shared.h"
 #include "paste_fixtures_poe2.h"
 #include "pob_launch.h"
 #include "pob_sandbox.h"
@@ -20,6 +21,7 @@
 #include <windows.h>
 #include "win_util.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -390,6 +392,27 @@ int RunHeadlessSelfTest(const std::wstring& exeDir, const std::wstring& pobDirOv
 		check("version.buildPath points into the sandbox",
 		      !buildPath.empty() && widen(buildPath).find(L"sandbox") != std::wstring::npos, buildPath);
 
+		// a request is answered when it arrives, not on the loop's next tick (it used to cost ~48 ms each)
+		{
+			LARGE_INTEGER fq, t0, t1;
+			QueryPerformanceFrequency(&fq);
+			double best = 1e9; // of three rounds: a busy machine slows one, a wait in the loop slows all
+			for (int round = 0; round < 3 && best >= 15.0; round++) {
+				std::vector<double> ms;
+				for (int i = 0; i < 50; i++) {
+					json r;
+					QueryPerformanceCounter(&t0);
+					if (!child.Call("version", json::object(), r, 30000)) break;
+					QueryPerformanceCounter(&t1);
+					ms.push_back((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fq.QuadPart);
+				}
+				if (ms.size() != 50) break;
+				std::sort(ms.begin(), ms.end());
+				best = (std::min)(best, ms[25]);
+			}
+			check("50 small requests: median answer under 15 ms", best < 15.0, std::to_string(best) + " ms");
+		}
+
 		// load a real build
 		json loaded;
 		bool okLoad = false;
@@ -596,6 +619,19 @@ int RunHeadlessSelfTest(const std::wstring& exeDir, const std::wstring& pobDirOv
 			                 " connectors=" + std::to_string(td["connectors"].size()) + " groups=" + std::to_string(td["groups"].size())
 			           : td.dump().substr(0, 300));
 			check("tree_data: frame names resolved for most nodes", okTd && withFrames * 10 >= nodeCount * 8);
+
+			// 天賦名稱依節點 id:這兩個照英文名查會得到舊譯(起源/構成)。
+			{
+				const std::pair<const char*, const char*> want[] = {{"33718", u8"大義鬥士"}, {"55485", u8"體魄"}};
+				std::string bad;
+				for (auto& w : want) {
+					const std::string got = okTd && td["nodes"].contains(w.first) ? td["nodes"][w.first].value("nameZh", "") : "(no node)";
+					json ni;
+					const std::string info = child.Call("node_info", json{{"id", std::stoi(w.first)}}, ni, 30000) ? ni.value("nameZh", "") : "(failed)";
+					if (got != w.second || info != w.second) bad += std::string(w.first) + " tree=" + got + " info=" + info + " ";
+				}
+				check(u8"新介面天賦樹與節點說明:名稱依節點 id,不是舊譯", okTd && bad.empty(), bad);
+			}
 
 			json ta;
 			bool okTa = okLoad && child.Call("tree_assets", json::object(), ta, 60000);
@@ -1779,6 +1815,37 @@ int RunHeadlessSelfTest(const std::wstring& exeDir, const std::wstring& pobDirOv
 			if (okGb && gb.contains("drawn"))
 				for (auto& d : gb["drawn"]) if (d.get<std::string>() == u8"火球") gbZh = true;
 			check(u8"技能頁寶石名稱框:Fireball 仍畫成中文(不受輸入框保留英文影響)", gbZh, gb.dump().substr(0, 200));
+			// 技能來源名依 GrantedEffects id:Elemental Focus 照英文名查會得到「元素專注」(天賦名)。
+			{
+				json as, sn, cal, hb;
+				const bool okAs = okAg && child.Call("add_group", json{{"label", "source test"}, {"gems", json::array({json{{"nameSpec", "Fireball"}}, json{{"nameSpec", "Elemental Focus"}}, json{{"nameSpec", "Prismatic Burst"}}, json{{"nameSpec", "Hextouch"}}, json{{"nameSpec", "Despair"}}})}}, as, 60000);
+				const int si = okAs ? as.value("index", 0) : 0;
+				json cal0;
+				const bool okC0 = okAs && child.Call("get_calcs", json::object(), cal0, 60000);
+				const int oldGroup = okC0 ? cal0["input"].value("skill_number", 1) : 1;
+				const bool okCal = okC0 && child.Call("set_calcs_input", json{{"var", "skill_number"}, {"value", si}}, sn, 60000);
+				int right = 0, burst = 0, hex = 0;
+				std::string wrong;
+				// 2=三相爆發(被觸發的主動技能)、3=絕望(受咒術降臨輔助影響)
+				for (int active : {2, 3}) if (okCal && child.Call("set_calcs_input", json{{"var", "mainActiveSkill"}, {"value", active}}, sn, 60000) && child.Call("get_calcs", json::object(), cal, 60000))
+					for (auto& sec : cal["sections"]) for (auto& sub : sec["subsections"]) for (auto& row : sub["rows"]) for (auto& c : row["cells"]) {
+					if (!c.value("hasBreakdown", false)) continue;
+					json b;
+					if (!child.Call("calcs_breakdown", json{{"si", sec.value("si", 0)}, {"ui", sub.value("ui", 0)}, {"ri", row.value("ri", 0)}, {"ci", c.value("ci", 0)}}, b, 60000)) continue;
+					for (auto& s : b["sections"]) if (s.contains("rows")) for (auto& r : s["rows"]) {
+						const std::string n = r.value("sourceName", "");
+						if (n == u8"元素集中輔助") right++;
+						else if (n == u8"三相爆發") burst++; // 輔助寶石觸發的主動技能,沒有「輔助」
+						else if (n == u8"咒術降臨輔助") hex++;
+						else if (n == u8"三相爆發輔助" || n == u8"咒術降臨") wrong = n;
+						else if (n.find(u8"元素專注") != std::string::npos) wrong = n;
+					}
+				}
+				check(u8"計算明細:技能來源名依技能 id,不是同名天賦", okCal && right > 0 && burst > 0 && hex > 0 && wrong.empty(),
+				      "right=" + std::to_string(right) + " burst=" + std::to_string(burst) + " hex=" + std::to_string(hex) + " wrong=" + wrong + (okCal ? "" : " " + as.dump().substr(0, 160)));
+				if (okC0) child.Call("set_calcs_input", json{{"var", "skill_number"}, {"value", oldGroup}}, hb, 60000);
+				if (okAs) check("the source-test group is deleted again", child.Call("delete_group", json{{"index", si}}, hb, 60000), hb.dump().substr(0, 160));
+			}
 			json sm, st1;
 			bool okSm = gemsOk && child.Call("set_build_field", json{{"field", "mainSocketGroup"}, {"value", newIdx}}, sm, 60000) &&
 			            child.Call("get_stats", json::object(), st1, 30000);
@@ -2109,6 +2176,29 @@ int RunHeadlessSelfTest(const std::wstring& exeDir, const std::wstring& pobDirOv
 			bool okBd = bdSi > 0 && child.Call("calcs_breakdown", json{{"si", bdSi}, {"ui", bdUi}, {"ri", bdRi}, {"ci", bdCi}}, bd, 60000);
 			check("calcs_breakdown: a cell's breakdown sections through CalcBreakdownControl", okBd && bd["sections"].size() >= 1,
 			      okBd ? "sections=" + std::to_string(bd["sections"].size()) : bd.dump().substr(0, 200));
+			// 來源名稱依節點 id:Constitution 照英文名查會得到舊譯「構成」。
+			{
+				json hv, tc, un, cal3;
+				const bool okHv = okCal && child.Call("node_hover", json{{"id", 55485}}, hv, 30000);
+				const bool clicked = okHv && !hv.value("allocated", false) && child.Call("tree_click", json{{"id", 55485}}, tc, 60000);
+				const bool okTc = okHv && (clicked || hv.value("allocated", false)) && child.Call("get_calcs", json::object(), cal3, 60000);
+				std::string got;
+				int wrong = 0, right = 0;
+				if (okTc) for (auto& sec : cal3["sections"]) for (auto& sub : sec["subsections"]) for (auto& row : sub["rows"]) for (auto& c : row["cells"]) {
+					if (!c.value("hasBreakdown", false)) continue;
+					json b;
+					if (!child.Call("calcs_breakdown", json{{"si", sec.value("si", 0)}, {"ui", sub.value("ui", 0)}, {"ri", row.value("ri", 0)}, {"ci", c.value("ci", 0)}}, b, 60000)) continue;
+					for (auto& s : b["sections"]) if (s.contains("rows")) for (auto& r : s["rows"]) {
+						const std::string n = r.value("sourceName", "");
+						if (n == u8"體魄") right++;
+						else if (n == u8"構成" || n == "Constitution") { wrong++; got = n; }
+					}
+				}
+				check("calcs_breakdown: a passive's source name is the node's own (by id), as the tree shows it",
+				      okTc && right > 0 && wrong == 0,
+				      "right=" + std::to_string(right) + " wrong=" + std::to_string(wrong) + " " + got + (okTc ? "" : " " + tc.dump().substr(0, 160)));
+				if (clicked) check("tree_undo takes the test node back", child.Call("tree_undo", json::object(), un, 60000));
+			}
 			json ci, cal2;
 			bool okCi = okCal && child.Call("set_calcs_input", json{{"var", "misc_buffMode"}, {"value", "UNBUFFED"}}, ci, 60000) &&
 			            child.Call("get_calcs", json::object(), cal2, 60000) && child.Call("set_calcs_input", json{{"var", "misc_buffMode"}, {"value", "EFFECTIVE"}}, ci, 60000);
@@ -3241,6 +3331,16 @@ int RunHeadlessSelfTestPoe2(const std::wstring& exeDir, const std::wstring& pobD
 			      okFu && fu.value("site", "") == "PoeNinja" && okFuDec && fuDec.value("level", 0) > 0 && !okOther && child.Alive(),
 			      okFu ? ("len=" + std::to_string(fu.value("code", "").size()) + " lvl=" + std::to_string(okFuDec ? fuDec.value("level", 0) : -1))
 			           : fu.dump().substr(0, 200));
+			// A profile-page link: non-ASCII character name in the path. An escaped ASCII byte there is refused before any download.
+			json fp, fpDec, fpBad;
+			bool okFp = child.Call("import_from_uri",
+			                       json{{"uri", "pob2://poeninja/profile/code/DevilCATwith2CATs-1536/runesofaldurssf/%E6%83%A1%E9%AD%94%E8%B2%93_%E7%8B%BC%E7%8B%BC%E7%B8%B1%E6%A9%AB%E5%8A%88%E6%96%AC%E8%A7%B8%E7%99%BC%E5%8D%B0%E8%A8%98%E5%99%B4%E6%B2%B9%E9%BE%8D%E7%87%92%E6%AD%BB%E4%BD%A0%E5%91%80"}},
+			                       fp, 90000);
+			bool okFpDec = okFp && child.Call("decode_code", json{{"code", fp.value("code", "")}}, fpDec, 60000);
+			bool okFpBad = child.Call("import_from_uri", json{{"uri", "pob2://poeninja/a%2e%2e"}}, fpBad, 30000);
+			check("PoE2 import_from_uri: a poe.ninja profile link with a Chinese character name downloads a decodable build; %2e in the path is refused",
+			      okFpDec && fpDec.value("level", 0) > 0 && !okFpBad && fpBad.dump().find("not a pob:// link") != std::string::npos,
+			      okFp ? "lvl=" + std::to_string(okFpDec ? fpDec.value("level", 0) : -1) : fp.dump().substr(0, 200));
 		}
 		json imp, stImp;
 		bool okImp = okDec && child.Call("import_code", json{{"code", ex.value("code", "")}, {"mode", "replace"}}, imp, 180000);
@@ -3392,6 +3492,36 @@ int RunHeadlessSelfTestPoe2(const std::wstring& exeDir, const std::wstring& pobD
 			      okFe && okFr && fr.value("raw", "").find("Radius: Small") != std::string::npos,
 			      (okFe ? std::string() : "equip=" + fe.dump().substr(0, 200) + " ") +
 			          "raw=" + (okFr ? fr.value("raw", "") : fr.dump()).substr(0, 200));
+		}
+
+		// text cut in the middle of a character (not valid UTF-8) must not end the engine or the window
+		{
+			std::string stray;
+			try { stray = ModernUiStrayEvent("A\xe6\xb8"); } catch (const std::exception& e) { stray = e.what(); }
+			check("引擎輸出壞字時仍組得出 host.stray", stray.find("A\xef\xbf\xbd") != std::string::npos, stray);
+
+			for (const char* tag : { "<SkillSet ", "<ConfigSet " }) {
+				const bool skills = std::string(tag) == "<SkillSet ";
+				const std::string name = skills ? "技能組" : "配置組";
+				json nb2, sx, ld, ls;
+				bool okX = child.Alive() && child.Call("new_build", json::object(), nb2, 120000) &&
+				           child.Call("save_xml", json::object(), sx, 60000);
+				std::string xml = okX ? sx.value("xml", "") : "";
+				const size_t at = xml.find(tag);
+				if (at != std::string::npos) {
+					const size_t end = xml.find('>', at);
+					const size_t ti = xml.find(" title=\"", at);
+					if (ti != std::string::npos && ti < end) xml.erase(ti, xml.find('"', ti + 8) + 1 - ti);
+					xml.insert(at + strlen(tag), "title=\"A\xe6\xb8\" ");
+				}
+				const std::wstring badPath = sandbox + L"\\Builds\\bad_utf8.xml";
+				bool okL = at != std::string::npos && WriteFileA(badPath, xml) &&
+				           child.Call("load_build_file", json{{"path", narrow(badPath)}}, ld, 120000);
+				bool okList = okL && child.Call(skills ? "list_skills" : "list_config", json::object(), ls, 60000);
+				check(name + "名稱含壞字時照常列出、引擎沒結束",
+				      okList && child.Alive() && ls.dump().find("A\xef\xbf\xbd") != std::string::npos,
+				      okList ? ls.dump().substr(0, 120) : (at == std::string::npos ? "存檔裡找不到 " + std::string(tag) : ls.dump() + ld.dump().substr(0, 200)));
+			}
 		}
 
 		child.Stop(5000);

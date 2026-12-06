@@ -285,6 +285,30 @@ local function nodeRenamed(node, dn, build, idZh)
 	return idZh == nil or idZh == zhGlobal(dn)
 end
 
+-- A replaced node's name under its own source. The source must really have it:
+-- an answer that is just the global merged map's (the engine's fallback) does
+-- not count.
+local function zhReplaced(source, dn)
+	local alt = zhInSource(source, dn)
+	if alt and alt ~= zhGlobal(dn) then return alt end
+	return nil
+end
+
+-- A passive node's name as the tree shows it, or nil.
+-- A tattoo (isTattoo) / Timeless jewel (conqueredBy) node may keep its id
+-- under a new dn; only a RENAMED node takes its name from tattoo / legion.
+-- isTattoo first: ReplaceNode overwrites it, so when both are set the name
+-- is the tattoo's. Conquered nodes are often not renamed at all (Lethal
+-- Pride: conqueredBy on every node in range), and those keep the id name.
+local function nodeNameZh(node, dn, build)
+	local zh = node.id ~= nil and zhById("passives", node.id, dn) or nil
+	local replSource = (node.isTattoo and "tattoo") or (node.conqueredBy and "legion") or nil
+	if replSource and nodeRenamed(node, dn, build, zh) then
+		zh = zhReplaced(replSource, dn) or zh
+	end
+	return zh
+end
+
 -- AddNodeName's name line: [colour lead] node.dn [" [" .. node.id .. "]"]
 -- (the suffix only in dev mode, PassiveTreeView.lua). Returns the id hit (or
 -- nil) and whether this IS the name line: a name line the id lookup missed is
@@ -305,19 +329,7 @@ local function translateNodeNameLine(text)
 		return nil, false
 	end
 	ctx.nameDone = true
-	local zh = node.id ~= nil and zhById("passives", node.id, dn) or nil
-	-- A tattoo (isTattoo) / Timeless jewel (conqueredBy) node may keep its id
-	-- under a new dn; only a RENAMED node takes its name from tattoo / legion.
-	-- isTattoo first: ReplaceNode overwrites it, so when both are set the name
-	-- is the tattoo's. Conquered nodes are often not renamed at all (Lethal
-	-- Pride: conqueredBy on every node in range), and those keep the id name.
-	local replSource = (node.isTattoo and "tattoo") or (node.conqueredBy and "legion") or nil
-	if replSource and nodeRenamed(node, dn, ctx.build, zh) then
-		-- the replacement source must really have the name: an answer that is
-		-- just the global merged map's (the engine's fallback) does not count
-		local alt = zhInSource(replSource, dn)
-		if alt and alt ~= zhGlobal(dn) then zh = alt end
-	end
+	local zh = nodeNameZh(node, dn, ctx.build)
 	if not zh then return nil, true end
 	return lead .. zh .. tail, true
 end
@@ -693,6 +705,61 @@ end
 local function buildSdPairs(node)
 	if type(node) ~= "table" then return nil end
 	return buildGroupMap("passive", node.sd, node.reminderText, node.flavourText)
+end
+
+-- A unique's flavour paragraphs (data.flavourText under its title, "Foulborn "
+-- dropped like PoE1 ItemsTab does) grouped as wholes: the engine's catalog
+-- texts answer only a paragraph whose GGPK Chinese has a different line count
+-- (same count stays with the per-line keys). nil when nothing grouped.
+local function flavourTitle(item)
+	return type(item) == "table" and type(item.title) == "string" and (item.title:gsub("^Foulborn%s+", "")) or nil
+end
+local function buildFlavourGroups(item)
+	if type(item) ~= "table" or UNIQUE_RARITY[item.rarity] ~= true then return nil end
+	local list, title = type(data) == "table" and data.flavourText, flavourTitle(item)
+	if type(list) ~= "table" or not title then return nil end
+	-- A paragraph is used whole or not at all: an answer line with English left
+	-- ("WIP") or with no answer would leave its "" siblings undrawn.
+	local map, plain, paras = {}, {}, {}
+	for _, e in pairs(list) do
+		local shown = type(e) == "table" and e.name == title and shownLines(e.text) or nil
+		local m = {}
+		if shown and #shown >= 2 and addGroups(m, plain, shown, "") then
+			-- GGPK's Chinese adds "此物品能夠透過X的祝福改造" the English lacks: dropped
+			-- (使用者裁定 2026-12-02), with the blank lines it leaves; other answers stay as GGPK has them
+			for k, z in pairs(m) do
+				if z then
+					local cut, n = z:gsub("<default>{此物品能夠透過[^{}\n]+的祝福改造}", "")
+					if n > 0 then
+						m[k] = (cut:gsub("\n%s*\n", "\n"):gsub("^%s*\n", ""):gsub("\n%s*$", ""))
+					end
+				end
+			end
+			local clean = true
+			for _, z in pairs(m) do
+				if z == false or (z ~= "" and (z:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")):find("[A-Za-z]")) then clean = false end
+			end
+			if clean then paras[#paras + 1] = m end
+			for k, z in pairs(m) do
+				-- a rejected paragraph's lines must not borrow another paragraph's answer
+				if not clean or (map[k] ~= nil and map[k] ~= z) then map[k] = false
+				elseif map[k] == nil then map[k] = z end
+			end
+		end
+	end
+	for k in pairs(plain) do
+		if map[k] ~= nil then map[k] = false end
+	end
+	for _, m in ipairs(paras) do
+		local broken = false
+		for k in pairs(m) do
+			if map[k] == false then broken = true end
+		end
+		if broken then
+			for k in pairs(m) do map[k] = false end
+		end
+	end
+	return next(map) and map or nil
 end
 
 -- An anointed amulet's "Allocates <notable>" enchant line (ItemsTab
@@ -1089,6 +1156,13 @@ end
 function PobToolsGemNameZh(id, en)
 	if not translateOn() then return nil end
 	return zhByIdOnly("gem_names", id, en)
+end
+
+-- A passive node's name as the classic tree shows it; nil when no id /
+-- tattoo / legion answer. Used by the new UI's bridge.
+function PobToolsNodeNameZh(node, build)
+	if not translateOn() or type(node) ~= "table" or type(node.dn) ~= "string" then return nil end
+	return nodeNameZh(node, node.dn, build)
 end
 
 -- An ascendancy's name by its Ascendancy id (ascendancy_by_id.json, e.g.
@@ -2137,6 +2211,64 @@ PATCHES["CalcsTab"] = function(class)
 	end)
 end
 
+-- Breakdown tables: a passive's "Source Name" goes by node id (a tattoo / legion
+-- node's by its own dictionary) like the tree does; by English name alone the old
+-- wording in the flat files wins. Asked again on every draw: F2 must reach a
+-- pinned breakdown, whose rows POB keeps.
+PATCHES["CalcBreakdownControl"] = function(class)
+	local origDraw = class.DrawBreakdownTable
+	if type(class.AddModSection) ~= "function" or type(class.AddBreakdownSection) ~= "function" or type(origDraw) ~= "function" then
+		error("CalcBreakdownControl has no AddModSection / AddBreakdownSection / DrawBreakdownTable to wrap")
+	end
+	local function skillZh(id, en, build)
+		-- PoE1: a support's name is in gems.json, the skill it triggers (same English, e.g.
+		-- Prismatic Burst) in gem_names; PoE2 has no gem_names.
+		local skill = build and build.data and build.data.skills and build.data.skills[id]
+		local gems = GAME == "poe2" or (type(skill) == "table" and skill.support)
+		return PobToolsGemNameZh(id, en) or zhInSource(gems and "gems" or "gem_names", en)
+	end
+	local function nameRows(section, build)
+		for _, row in ipairs(section.rowList or {}) do
+			local source = type(row.mod) == "table" and row.mod.source
+			local key = type(source) == "string" and source:match("^Tree:([%w_]+)")
+			local skillId = type(source) == "string" and source:match("^Skill:(.+)")
+			if skillId and type(row.sourceName) == "string" then
+				local en = row._ptSourceName or row.sourceName
+				row._ptSourceName = en
+				row.sourceName = skillZh(skillId, en, build) or en
+			elseif row.source == "Gem" and type(row.sourceName) == "string" then
+				-- an attribute requirement's gem: "<colour><name> ^7<level>/<quality>" (CalcPerform)
+				local en = row._ptSourceName or row.sourceName
+				row._ptSourceName = en
+				local lead, name, tail = en:match("^(%^x%x%x%x%x%x%x)(.-)( %^7%d+/%d+)$")
+				local zh = name and (gemNameZh(name) or zhInSource("gems", name))
+				row.sourceName = zh and (lead .. zh .. tail) or en
+			elseif key and type(row.sourceName) == "string" then
+				local node = row.sourceNameNode
+				local en = row._ptSourceName or row.sourceName
+				row._ptSourceName = en
+				if type(node) == "table" then
+					row.sourceName = nodeNameZh(node, en, build) or en
+				else
+					row.sourceName = zhReplaced("tattoo", en) or zhReplaced("legion", en) or en
+				end
+			end
+		end
+	end
+	for _, name in ipairs({ "AddModSection", "AddBreakdownSection" }) do
+		local origAdd = class[name]
+		class[name] = keepArity(origAdd, function(self, ...)
+			local a, b, c = origAdd(self, ...)
+			for _, section in ipairs(self.sectionList or {}) do nameRows(section, self.calcsTab and self.calcsTab.build) end
+			return a, b, c
+		end)
+	end
+	class.DrawBreakdownTable = keepArity(origDraw, function(self, viewPort, x, y, section, ...)
+		if type(section) == "table" then nameRows(section, self.calcsTab and self.calcsTab.build) end
+		return origDraw(self, viewPort, x, y, section, ...)
+	end)
+end
+
 -- Dropdown typed search (SearchHost mixin; e.g. the enchant popup lists):
 -- after POB's English word matching, also accept rows whose translated label
 -- contains the CJK query. Highlight ranges are byte offsets into the English
@@ -2597,6 +2729,8 @@ PATCHES["ItemsTab"] = function(class)
 				local _, dbMode = ...
 				local pok, modPairs = pcall(buildItemModPairs, item, dbMode)
 				itemCtx.modPairs = pok and modPairs or nil
+				local fok, flavour = pcall(buildFlavourGroups, item)
+				itemCtx.flavourGroups = fok and flavour or nil
 			end
 			local ok, a, b, c = pcall(origTip, self, tooltip, item, ...)
 			itemCtx = prevCtx
@@ -2751,41 +2885,90 @@ PATCHES["Tooltip"] = function(class)
 		end
 		return nil
 	end
-	-- A unique's flavour text stays English (使用者裁定 2026-10-24「傳奇風味文字不要」,
-	-- 2026-10-27): ItemsTab:AddItemTooltip draws it as colorCodes.UNIQUE .. line in
-	-- "FONTIN SC ITALIC" -- the only italic line an item tooltip has (both forks).
-	-- Not translated here, and the draw-time lookup must leave it too:
-	--   * a string that starts with its colour code (the whole line, the first
-	--     piece WrapString cut from it) is registered for good
-	--     (PobToolsKeepEnglish) -- colour + exact flavour words, nothing else
-	--     draws that;
-	--   * a later piece carries no colour code ("only from the ravaged flesh of my
-	--     enemies."): the same words drawn anywhere else must still translate, so
-	--     it stays English only while THIS tooltip is drawn (tooltipKeep, set as
-	--     the engine's scope around Draw; dropped by Clear).
-	-- An older engine has neither call and may still translate it when drawn.
+	-- A unique's flavour text is translated only when its WHOLE paragraph is
+	-- (使用者裁定 2026-12-02 風味全翻): a line without its own key would otherwise
+	-- fall to the glossary and come out half English ("A 壟罩的 心靈,"), or one
+	-- Chinese line would sit inside an English paragraph. ItemsTab:AddItemTooltip
+	-- draws each line as colorCodes.UNIQUE .. line in "FONTIN SC ITALIC" -- the
+	-- only italic line an item tooltip has (both forks). An incomplete paragraph
+	-- stays English here, and the draw-time lookup must leave it too: every piece
+	-- WrapString cut from it stays English only while THIS tooltip is drawn
+	-- (tooltipKeep, set as the engine's scope around Draw; dropped by Clear).
+	-- Never registered for good: the same line may sit in another unique's
+	-- complete paragraph ("- Atziri, Queen of the Vaal").
+	-- An older engine has no scope call and may still translate it when drawn.
 	-- Non-unique items (a base's own flavour text) are unchanged.
 	local tooltipKeep = setmetatable({}, { __mode = "k" })
-	local function isUniqueFlavour(text, font)
+	-- Fully translated = a result with no ASCII letter left (the glossary's
+	-- partial output keeps English words).
+	local function fullyTranslated(line)
+		if line == "" then return true end
+		local zh = type(PobToolsTranslateDisplay) == "function" and PobToolsTranslateDisplay(line)
+		return type(zh) == "string" and not zh:find("[A-Za-z]")
+	end
+	-- Every data.flavourText paragraph under this item's name must be complete
+	-- (Grand Spectrum etc. have several; which one POB shows is not known here),
+	-- and one of them must hold the line. Not found -- a gem tooltip nested in
+	-- the item tooltip, a base's own flavour, Transcendent Limb -- stays English.
+	-- A line of a paragraph the engine translates as a whole (flavourGroups:
+	-- GGPK's Chinese has a different line count): its part of that answer,
+	-- colour lead put back ("" = drawn blank, its text sits on an earlier
+	-- line), when no ASCII letter is left outside colour codes; else nil.
+	local function flavourGroupLine(line)
+		local z = itemCtx and pairLookup(itemCtx.flavourGroups, line)
+		if type(z) ~= "string" then return nil end
+		local bare = z:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")
+		if bare:find("[A-Za-z]") then return nil end
+		return z
+	end
+	-- A line GGPK translates differently per unique ("- Lavianga, Advisor to
+	-- Kaom"): unique_flavour.json keys it as "<title> ‖ <line>" (gen_unique_flavour
+	-- OWN_SEP), asked with this item's title (使用者裁定 2026-12-02: each unique
+	-- its own GGPK Chinese). Colour lead put back; nil unless fully Chinese.
+	local FLAVOUR_OWN_SEP = " ‖ "
+	local function flavourOwnLine(line)
+		local item = itemCtx and itemCtx.item
+		if type(item) ~= "table" or UNIQUE_RARITY[item.rarity] ~= true then return nil end
+		local title = flavourTitle(item)
+		if not title or type(PobToolsTranslateDisplay) ~= "function" then return nil end
+		local lead, body = splitLeadColour(line)
+		local zh = PobToolsTranslateDisplay(title .. FLAVOUR_OWN_SEP .. trim(body))
+		-- a "‖" left in the answer = no such key, the engine composed "<名> ‖ <譯>" (PoE2 glossary)
+		if type(zh) ~= "string" or zh:find("[A-Za-z]") or zh:find(FLAVOUR_OWN_SEP, 1, true) then return nil end
+		return lead .. (zh:gsub("\n", "\n" .. lead))
+	end
+	local function paragraphTranslated(title, line)
+		local list = type(data) == "table" and data.flavourText
+		if type(list) ~= "table" then return false end
+		local found = false
+		for _, e in pairs(list) do
+			if type(e) == "table" and e.name == title and type(e.text) == "table" then
+				for _, l in ipairs(e.text) do
+					if l == line then found = true end
+					if not flavourGroupLine(l) and not flavourOwnLine(l) and not fullyTranslated(l) then return false end
+				end
+			end
+		end
+		return found
+	end
+	local function keepFlavourEnglish(text, font)
 		if font ~= "FONTIN SC ITALIC" or type(text) ~= "string" or text == "" then return false end
 		local item = itemCtx and itemCtx.item
-		return type(item) == "table" and UNIQUE_RARITY[item.rarity] == true
+		if type(item) ~= "table" or UNIQUE_RARITY[item.rarity] ~= true then return false end
+		local _, line = splitLeadColour(text)
+		return not paragraphTranslated(flavourTitle(item), line)
 	end
 	local function keepEnglish(tip, s)
 		if type(s) ~= "string" or s == "" then return end
-		if splitLeadColour(s) ~= "" then
-			if type(PobToolsKeepEnglish) == "function" then pcall(PobToolsKeepEnglish, s) end
-		else
-			local list = tooltipKeep[tip]
-			if not list then
-				list = {}
-				tooltipKeep[tip] = list
-			end
-			list[#list + 1] = s
+		local list = tooltipKeep[tip]
+		if not list then
+			list = {}
+			tooltipKeep[tip] = list
 		end
+		list[#list + 1] = s
 	end
 	class.AddLine = keepArity(orig, function(self, size, text, font, a4, ...)
-		if isUniqueFlavour(text, font) then
+		if keepFlavourEnglish(text, font) then
 			keepEnglish(self, text)
 			local before = type(self.lines) == "table" and #self.lines or nil
 			local r1, r2, r3 = orig(self, size, text, font, a4, ...)
@@ -2797,6 +2980,11 @@ PATCHES["Tooltip"] = function(class)
 			end
 			return r1, r2, r3
 		end
+		local groupZh = font == "FONTIN SC ITALIC" and type(text) == "string" and
+			(flavourGroupLine(text) or flavourOwnLine(text))
+		-- "" = its text sits on an earlier line: not drawn (no blank row inside the flavour)
+		if groupZh == "" then return end
+		if groupZh then return orig(self, size, groupZh, font, a4, ...) end
 		-- Tooltip.lua:96 starts a new BLOCK when a line begins with "Equipping"
 		-- or "Removing", so translating those would silently change the
 		-- tooltip's block structure. Left alone on purpose.
@@ -3286,6 +3474,7 @@ local function wrapCJK(out, str, height, width)
 		return w
 	end
 	local line, lineW, visible = {}, 0, 0
+	local firstOut = #out
 	local function flush(carry)
 		for k = #line, 1, -1 do
 			if not isBlankUnit(line[k]) then break end
@@ -3309,7 +3498,10 @@ local function wrapCJK(out, str, height, width)
 				local _, newlines = u:gsub("\n", "")
 				if newlines > 0 then
 					for _ = 1, newlines do flush() end
-				elseif visible > 0 then
+				elseif visible > 0 or #out == firstOut then
+					-- leading blanks of the FIRST line stay, as in POB's own wrap (it starts
+					-- at character 1): PoE2's gem tooltip indents the name past the gem icon
+					-- with spaces, and dropping them drew the Chinese name over the icon
 					line[#line + 1] = u
 					lineW = lineW + widthOf(u)
 				end

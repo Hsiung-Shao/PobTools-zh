@@ -310,6 +310,9 @@ void ui_main_c::RenderInit(r_featureFlag_e features)
 	sys->SetWorkDir(scriptWorkDir);
 }
 
+void pobtools_chunks_open(lua_State* L, const std::filesystem::path& scriptPath);
+void pobtools_chunks_save(bool background);
+
 void ui_main_c::ScriptInit()
 {
 	sys->con->PrintFunc("UI Init");
@@ -361,6 +364,8 @@ void ui_main_c::ScriptInit()
 		subScriptList[i] = NULL;
 	}
 	
+	pobtools_chunks_open(L, scriptPath);
+
 	// Load the script file
 	sys->SetWorkDir(scriptWorkDir);
  	err = luaL_loadfile(L, scriptName.filename().generic_u8string().c_str());
@@ -395,6 +400,7 @@ void ui_main_c::ScriptInit()
 			PCall(extraArgs, 0);
 		}
 		startup_trace_mark("OnInit returned");
+		pobtools_chunks_save(true);
 	}
 	if ( !didExit && !restartFlag ) {
 		// PoeCharm: run the engine-owned CJK injection script in POB's Lua state.
@@ -778,7 +784,7 @@ void ui_main_c::HeadlessDispatch()
 	HeadlessBridge::DispatchPending(this);
 }
 
-void ui_main_c::ScriptShutdown()
+void ui_main_c::ScriptShutdown(bool finalExit)
 {
 	// Run exit callback
 	int extraArgs = PushCallback("OnExit");
@@ -786,6 +792,8 @@ void ui_main_c::ScriptShutdown()
 		PCall(extraArgs, 0);
 	}
 	startup_trace_mark("shutdown: OnExit returned");
+
+	pobtools_chunks_save(false);
 
 	// Shutdown subscript and debug systems
 	for (dword i = 0; i < subScriptSize; i++) {
@@ -796,6 +804,15 @@ void ui_main_c::ScriptShutdown()
 	delete subScriptList;
 	ui_IDebug::FreeHandle(debug);
 	startup_trace_mark("shutdown: subscripts freed");
+
+	if (finalExit) {
+		translation_wait_ready(); // the worker must not outlive this module's statics
+		L = NULL;
+		new sol::state(std::move(*solState)); // deliberately leaked
+		solState.reset();
+		fflush(nullptr); // this module's files (the miss log): the process ends without running its destructors
+		return;
+	}
 
 	// PoeCharm: free translation dictionaries (paired with translation_init in InitAPI)
 	translation_shutdown();
@@ -810,7 +827,7 @@ void ui_main_c::ScriptShutdown()
 void ui_main_c::Shutdown()
 {
 	// Shutdown script
-	ScriptShutdown();
+	ScriptShutdown(true);
 
 	if (renderer) {
 		ui_IConsole::FreeHandle(conUI);

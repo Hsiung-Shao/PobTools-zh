@@ -72,6 +72,8 @@ set(SIMPLEGRAPHIC_SOURCES
     "engine/texture_atlas.cpp"
     "engine/texture_atlas.h"
     "ui.h"
+    "lua_chunk_cache.cpp"
+    "lua_chunk_cache.h"
     "ui_api.cpp"
     # Shared failure log. Compiled into BOTH targets on purpose: the engine
     # cannot call into the host, and the POB patch failures worth recording
@@ -765,6 +767,15 @@ add_executable(font_fallback_selftest EXCLUDE_FROM_ALL tests/font_fallback_selft
 target_link_libraries(font_fallback_selftest PRIVATE Freetype::Freetype)
 if (MSVC)
     target_compile_options(font_fallback_selftest PRIVATE "/utf-8")
+endif ()
+
+# The compiled-Lua cache against real files and a real LuaJIT:
+#   cmake --build build --config Release --target lua_chunk_cache_test
+add_executable(lua_chunk_cache_test EXCLUDE_FROM_ALL tests/lua_chunk_cache_test.cpp lua_chunk_cache.cpp)
+target_include_directories(lua_chunk_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(lua_chunk_cache_test PRIVATE LuaJIT::LuaJIT)
+if (MSVC)
+    target_compile_options(lua_chunk_cache_test PRIVATE "/utf-8")
 endif ()
 
 # Offline PAT persistence/request tests. Fake WinHTTP transport, real DPAPI;

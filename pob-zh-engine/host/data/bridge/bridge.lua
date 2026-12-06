@@ -217,6 +217,13 @@ local function build()
 	return m and m.modes and m.modes.BUILD
 end
 
+-- A passive node's name as the classic tree shows it: by node id, a tattoo / legion name by
+-- its own dictionary (PobToolsNodeNameZh). By English name alone the flat files' old wording wins.
+local function node_tr(node)
+	local zh = type(PobToolsNodeNameZh) == "function" and PobToolsNodeNameZh(node, build()) or nil
+	return zh or tr(node.dn)
+end
+
 -- One POB frame: exactly what the engine's frame loop calls. POB rebuilds
 -- calculation output, the sidebar and any pending mode switch inside it.
 local function frame()
@@ -762,7 +769,7 @@ function M.tree_data(p)
 				if #unlock == 0 then unlock = nil end
 			end
 			nodes[tostring(id)] = {
-				id = id, name = node.dn, nameZh = tr(node.dn), type = node.type,
+				id = id, name = node.dn, nameZh = node_tr(node), type = node.type,
 				stats = stats, statsZh = statsZh,
 				x = node.x, y = node.y, size = node.size or 0,
 				group = node.group and groupIndex[node.group] or nil,
@@ -923,8 +930,13 @@ function M.tree_assets(p)
 	-- "cache:" tells the page to load from the cache host, not the install.
 	local ddsFailed = {}
 	if type(tree.ddsCoords) == "table" then
+		local stems = {}
+		for fileName in pairs(tree.ddsCoords) do
+			stems[fileName] = ("%s_%s_%s"):format(GAME, v, fileName:gsub("%.dds%.zst$", ""):gsub("%.dds$", "")):gsub("[^%w_%.%-]", "_")
+			if PobToolsTextureAtlas then PobToolsTextureAtlas("TreeData/" .. v .. "/" .. fileName, stems[fileName], true) end
+		end
 		for fileName, names in pairs(tree.ddsCoords) do
-			local stem = ("%s_%s_%s"):format(GAME, v, fileName:gsub("%.dds%.zst$", ""):gsub("%.dds$", "")):gsub("[^%w_%.%-]", "_")
+			local stem = stems[fileName]
 			local layout, why
 			if PobToolsTextureAtlas then
 				layout, why = PobToolsTextureAtlas("TreeData/" .. v .. "/" .. fileName, stem)
@@ -1076,7 +1088,7 @@ function M.get_tree_state()
 			overrides[tostring(id)] = {
 				why = why,
 				name = node.dn,
-				nameZh = tr(node.dn),
+				nameZh = node_tr(node),
 				icon = (node.type == "Mastery" and node.activeIcon) or node.icon,
 				effect = node.activeEffectImage,
 				stats = stats,
@@ -1107,7 +1119,7 @@ function M.get_tree_state()
 				local stats, statsZh = {}, {}
 				for i, st in ipairs(node.sd or {}) do stats[i] = st; statsZh[i] = tr(st) end
 				dynamicNodes[#dynamicNodes + 1] = {
-					id = node.id, name = node.dn, nameZh = tr(node.dn), type = node.type,
+					id = node.id, name = node.dn, nameZh = node_tr(node), type = node.type,
 					stats = stats, statsZh = statsZh, x = node.x, y = node.y, size = node.size or 0,
 					orbit = node.o, icon = node.icon, links = links, group = sgId,
 					frames = node_frames(tree, node),
@@ -1311,7 +1323,7 @@ function M.node_info(p)
 	local stats, statsZh = {}, {}
 	for i, s in ipairs(node.sd or {}) do stats[i] = s; statsZh[i] = tr(s) end
 	return {
-		id = id, name = node.dn, nameZh = tr(node.dn), type = node_type_name(node),
+		id = id, name = node.dn, nameZh = node_tr(node), type = node_type_name(node),
 		allocated = node.alloc and true or false,
 		header = tt.tooltipHeader or nil,
 		lines = lines,
@@ -1472,7 +1484,7 @@ function M.tree_click(p)
 			if p.effect then
 				return M.select_mastery({ id = id, effect = p.effect })
 			end
-			return { needsMastery = true, id = id, name = node.dn, nameZh = tr(node.dn),
+			return { needsMastery = true, id = id, name = node.dn, nameZh = node_tr(node),
 			         effects = mastery_choices(b, node), selected = spec.masterySelections and spec.masterySelections[id] or nil }
 		end
 		if GAME == "poe2" and node.isAttribute then
@@ -1554,7 +1566,7 @@ function M.mastery_options(p)
 	local id = p and tonumber(p.id)
 	local node = id and b.spec.nodes[id]
 	if not node or node.type ~= "Mastery" or not node.masteryEffects then error("not a mastery: " .. tostring(id), 0) end
-	return { id = id, name = node.dn, nameZh = tr(node.dn), effects = mastery_choices(b, node),
+	return { id = id, name = node.dn, nameZh = node_tr(node), effects = mastery_choices(b, node),
 	         selected = b.spec.masterySelections and b.spec.masterySelections[id] or nil }
 end
 
@@ -3665,11 +3677,12 @@ end
 -- maps scheme and site id to its URL. Returns the raw build code (what import_code takes).
 -- The host already whitelisted the URI; checked again here because the page could send anything.
 -- Same grammar as the host's PobProtocol::ParsePobUri (normalized form):
--- pob[2]://<site>/<seg>(/<seg>)*[?k=v(&k=v)*], values unreserved or %XX.
+-- pob[2]://<site>/<seg>(/<seg>)*[?k=v(&k=v)*], values unreserved or %XX,
+-- segments [A-Za-z0-9_-] or %80..%FF escapes (a non-ASCII character name).
 local function valid_pob_uri(uri)
 	if #uri > 512 then return false end
-	local path, query = uri:match("^pob2?://[%w_%-]+/([%w_%-/]+)(.*)$")
-	if not path or path:find("//", 1, true) or path:sub(-1) == "/" then return false end
+	local path, query = uri:match("^pob2?://[%w_%-]+/([%w_%-/%%]+)(.*)$")
+	if not path or path:gsub("%%[89a-fA-F]%x", ""):find("%", 1, true) or path:find("//", 1, true) or path:sub(-1) == "/" then return false end
 	if query == "" then return true end
 	if query:sub(1, 1) ~= "?" then return false end
 	for pair in (query:sub(2) .. "&"):gmatch("(.-)&") do
@@ -3822,7 +3835,7 @@ local function tattoo_list(b, c)
 		local lines, linesZh = {}, {}
 		for j, d in ipairs(g.descriptions or {}) do lines[j] = d; linesZh[j] = tr(d) end
 		local tn = b.spec.tree.tattoo and b.spec.tree.tattoo.nodes[g.id]
-		out[i] = { index = i, id = g.id, name = tn and tn.dn or g.label, nameZh = tn and tr(tn.dn) or nil, lines = lines, linesZh = linesZh }
+		out[i] = { index = i, id = g.id, name = tn and tn.dn or g.label, nameZh = tn and node_tr(tn) or nil, lines = lines, linesZh = linesZh }
 	end
 	return out
 end
@@ -3843,7 +3856,7 @@ function M.tattoo_options(p)
 		id = id,
 		allowed = true,
 		name = node.dn,
-		nameZh = tr(node.dn),
+		nameZh = node_tr(node),
 		isTattoo = node.isTattoo and true or false,
 		selected = c.modSelect.selIndex,
 		showLegacy = b.treeTab.showLegacyTattoo and true or false,
@@ -5022,8 +5035,9 @@ function M.node_power(p)
 	for i, r in ipairs(tab:BuildPowerReportList(calcs.powerStat) or {}) do
 		local sd, sdZh = {}, {}
 		for j, line in ipairs(r.sd or {}) do sd[j] = line; sdZh[j] = tr(line) end
+		local rn = b.spec.nodes[r.id]
 		report[i] = {
-			id = r.id, name = r.name, nameZh = tr(r.name), type = r.type,
+			id = r.id, name = r.name, nameZh = rn and rn.dn == r.name and node_tr(rn) or tr(r.name), type = r.type,
 			power = r.power, powerStr = r.powerStr, pathPower = r.pathPower, pathPowerStr = r.pathPowerStr,
 			pathDist = r.pathDist, allocated = r.allocated and true or false, x = r.x, y = r.y, sd = sd, sdZh = sdZh,
 		}
@@ -5636,7 +5650,7 @@ local function popup_state()
 				if sc and sc.list then entry.sortOptions = dd_options(sc) entry.sortSel = sc.selIndex end
 				local ranked = ctl.sortDetail and ctl.sortDetail.stat
 				for i, node in ipairs(ctl.list or {}) do
-					opts[i] = { id = node.id, label = node.dn, labelZh = tr(node.dn) }
+					opts[i] = { id = node.id, label = node.dn, labelZh = node_tr(node) }
 					local pw = ranked and node.measuredPower
 					if type(pw) == "number" and pw == pw and pw ~= math.huge and pw ~= -math.huge then opts[i].power = pw end
 					if ctl.selValue == node then entry.sel = i end
@@ -5770,7 +5784,7 @@ function M.item_edit_popup(p)
 		local out = {}
 		for i, node in ipairs(ctl.list or {}) do
 			if #out >= top then break end
-			out[#out + 1] = { id = node.id, name = node.dn, nameZh = tr(node.dn), power = node.measuredPower }
+			out[#out + 1] = { id = node.id, name = node.dn, nameZh = node_tr(node), power = node.measuredPower }
 		end
 		return { metric = metric, notables = out }
 	end

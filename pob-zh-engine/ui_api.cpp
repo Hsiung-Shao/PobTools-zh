@@ -20,6 +20,7 @@
 
 #include "core/core_tex_manipulation.h"
 #include "translation_manager.h"
+#include "lua_chunk_cache.h"
 #include "engine/headless_bridge.h"
 #include "engine/headless_ipc.h"
 #include "stb_image.h" // header only; the implementation lives in core_image.cpp
@@ -2296,10 +2297,42 @@ static const PobToolsSourcePatch kPobToolsSourcePatches[] = {
 	  "DrawStringWidth(16, \"VAR BOLD\", subSec.label)",
 	  nullptr,
 	  "(DrawStringWidth(16, \"VAR BOLD\", (subSec.label or \"\") .. \":\") - DrawStringWidth(16, \"VAR BOLD\", \":\"))" },
+
+	// TradeHelpers is loaded again by every tab that uses it, and each time builds
+	// the same patterns into the one table require() hands out (PoE2: ~90 ms each).
+	{ u8"啟動時重複建立交易詞綴樣式",
+	  "tradehelpers.lua",
+	  "desc.pat = desc.text",
+	  nullptr,
+	  "desc.pat = desc.pat or desc.text" },
 };
 
-// luaL_loadfile drop-in used by LoadModule/PLoadModule; same status codes.
-static int pobtools_loadfile_patched(lua_State* L, const char* path)
+static LuaChunkCache s_chunks;
+
+// Every POB folder has its own pack: the same relative paths, other sources.
+void pobtools_chunks_open(lua_State* L, const std::filesystem::path& scriptPath)
+{
+	std::string version = "1 "; // raise when pobtools_compile_patched changes what it makes of the same patches
+	for (const PobToolsSourcePatch& p : kPobToolsSourcePatches)
+		for (const char* s : { p.fileLeaf, p.anchor, p.insertAfter, p.replaceWith })
+			version.append(s ? s : "").push_back('\0');
+	lua_getglobal(L, "jit");
+	lua_getfield(L, -1, "version");
+	version += lua_tostring(L, -1);
+	lua_pop(L, 2);
+	wchar_t exe[MAX_PATH] = {};
+	GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	wchar_t name[40];
+	swprintf(name, 40, L"lua-%016llx.bin", (unsigned long long)std::hash<std::wstring>()(scriptPath.wstring()));
+	s_chunks.Open(std::filesystem::path(exe).parent_path() / "PobTools" / "cache" / name, version);
+}
+
+void pobtools_chunks_save(bool background)
+{
+	background ? s_chunks.SaveInBackground() : s_chunks.Finish();
+}
+
+static int pobtools_compile_patched(lua_State* L, const char* path, bool& cacheable)
 {
 	std::string leaf = path;
 	size_t slash = leaf.find_last_of("/\\");
@@ -2331,9 +2364,11 @@ static int pobtools_loadfile_patched(lua_State* L, const char* path)
 			// English and nothing else in the program will ever mention it. This
 			// is the single most valuable line in the whole failure log -- "POB
 			// updated and Chinese input stopped working" has no other symptom.
-			if (!p.oneForkOnly)
+			if (!p.oneForkOnly) {
 				PobLog::Error("inject", std::string(p.what) + " — " + p.fileLeaf +
 				                            u8" 的錨點對不上（POB 可能更新過）");
+				cacheable = false; // every start must log this again
+			}
 			continue;
 		}
 		const size_t alen = strlen(p.anchor);
@@ -2353,6 +2388,7 @@ static int pobtools_loadfile_patched(lua_State* L, const char* path)
 			if (src.find(p.anchor, at + 1) != std::string::npos) {
 				PobLog::Error("inject", std::string(p.what) + " — " + p.fileLeaf +
 				                            u8" 的錨點不再唯一，已跳過以免改錯地方");
+				cacheable = false;
 				continue;
 			}
 			src.insert(at + alen, p.insertAfter);
@@ -2364,6 +2400,12 @@ static int pobtools_loadfile_patched(lua_State* L, const char* path)
 	std::string chunkName = "@";
 	chunkName += path;
 	return luaL_loadbuffer(L, src.data(), src.size(), chunkName.c_str());
+}
+
+// luaL_loadfile drop-in used by LoadModule/PLoadModule; same status codes.
+static int pobtools_loadfile_patched(lua_State* L, const char* path)
+{
+	return s_chunks.Load(L, path, pobtools_compile_patched);
 }
 
 // require() does not go through LoadModule: Lua's own file searcher calls

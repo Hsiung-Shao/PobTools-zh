@@ -33,6 +33,10 @@ bool Active();
 // Never blocks: the frame loop asks once per iteration.
 bool Pop(std::string& line);
 
+// Sleeps until a line is queued or the host is gone, at most `ms`. Returns at once
+// when lines are already waiting.
+void WaitForWork(unsigned ms);
+
 // True once stdin reached EOF or broke: the host is gone. The frame loop exits on
 // this, so a dead host never leaves an orphan engine spinning.
 bool HostGone();

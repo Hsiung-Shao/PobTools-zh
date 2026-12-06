@@ -411,6 +411,14 @@ int RunPasteSelftest()
 	check_eq("增加 30% 移動速度 — 無法使用的值",
 	         "30% increased Movement Speed - Unscalable Value",
 	         "Unscalable marker re-attached through the pattern rule");
+	// 3.30 advanced copy marks a hidden range with a literal "(...)" (The Dark Monarch,
+	// player report 2026-12-06; exile-appraiser issue #36/#61 carry the same text).
+	check_eq("喚醒幽魂(...)的最大數量加倍",
+	         "Maximum number of Raised Spectres is Doubled",
+	         "3.30 '(...)' range marker dropped");
+	check_eq("無法擁有喚醒幽魂(...)以外的召喚物 — 無法使用的值",
+	         "Cannot have Minions other than Raised Spectres - Unscalable Value",
+	         "'(...)' marker together with the Unscalable marker");
 	// Probed inside a rare item: on a unique the flavour fallback would drop an
 	// untouched line and hide what these two guards exist to see.
 	{

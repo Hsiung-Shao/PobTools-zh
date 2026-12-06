@@ -140,7 +140,7 @@ static void apply_locale_env(const std::wstring& dir)
 	ensure(L"POB_ZH_FONTFILE", L"Font", kDefaultFontFile);
 	ensure(L"POB_ZH_FONT_ALL", L"FontApplyAll", L"1");
 	ensure(L"POB_ZH_HANGWATCH", L"HangWatch", L"1");
-	ensure(L"POB_ZH_FPS_FG", L"PobFpsForeground", L"60");
+	ensure(L"POB_ZH_FPS_FG", L"PobFpsForeground", L"144");
 	ensure(L"POB_ZH_FPS_BG", L"PobFpsBackground", L"15");
 	ensure(L"POB_ZH_PERFLOG", L"PerfLog", L"0");
 	// Appearance goes through the config loader: per-game keys have a fallback chain (`ensure` has
@@ -210,6 +210,15 @@ static int run_engine(const std::wstring& dllDir, const std::wstring& launchLua,
 	const int rc = RunLuaFileAsWin(extraArg.empty() ? 1 : 2, argv);
 	startup_trace_mark("engine returned (code %d); process teardown follows", rc);
 	return rc;
+}
+
+// The engine has saved and closed everything; what is left is the DLLs' static destructors freeing
+// the dictionaries one node at a time (about 0.4 s). Leave that to the system.
+[[noreturn]] static void end_engine_process(int rc)
+{
+	fflush(nullptr);
+	TerminateProcess(GetCurrentProcess(), (UINT)rc);
+	ExitProcess((UINT)rc); // not reached
 }
 
 // Relaunch marker, written by the engine before it spawns POB's updater (Update.exe), which
@@ -837,7 +846,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		SetEnvironmentVariableW(L"POB_ZH_HEADLESS", L"1");
 		PobLaunch::HoldEngineRunningMarker(dir);
 		apply_locale_env(dir);
-		return run_engine(engineDir, launchLua);
+		end_engine_process(run_engine(engineDir, launchLua));
 	}
 
 	// Internal engine child: env already inherited from the launcher parent.
@@ -862,7 +871,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 			PobLog::Error("protocol", "--engine: ignored an argument that is not a valid pob:// URI");
 			link.clear();
 		}
-		return run_engine(engineDir, launchLua, link);
+		end_engine_process(run_engine(engineDir, launchLua, link));
 	}
 
 	// "Open in PoB" link from a browser (pob://... / pob2://...).

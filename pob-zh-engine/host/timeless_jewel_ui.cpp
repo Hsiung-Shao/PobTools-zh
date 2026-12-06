@@ -76,12 +76,18 @@ std::string url_encode(const std::string& s)
 
 } // namespace
 
-// trade realms: every conqueror the calculator offers exists on both regions with the same id (--tj-realm-check re-proves it).
+// trade realms: every conqueror the calculator offers exists on every region with the same id (--tj-realm-check re-proves it).
 const TradeRealm kTradeRealms[] = {
 	// NOTE: the .tw site answers on the bare host; www.pathofexile.tw 301s to it,
 	// so use the canonical one and save a redirect.
 	{ u8"國際服", "www.pathofexile.com", L"www.pathofexile.com", true },
 	{ u8"台服",   "pathofexile.tw",      L"pathofexile.tw",      false },
+	// Tencent (China, issue #17): same /api/trade shape, stat ids and "securable"
+	// status as the others (checked 2026-12-06 against the public /api/trade/data/*
+	// endpoints); leagues are simplified-Chinese ids, realm "pc" only. The search
+	// page itself needs a QQ/WeGame login; its login redirect keeps the ?q= query.
+	{ u8"騰訊服", "poe.game.qq.com",     L"poe.game.qq.com",     false,
+	  u8"騰訊服交易站需先登入帳號才能看到搜尋結果。" },
 };
 const int kTradeRealmCount = (int)(sizeof(kTradeRealms) / sizeof(kTradeRealms[0]));
 
@@ -1116,9 +1122,11 @@ public:
 		section(u8"區域");
 		indent();
 		{
-			const char* realms[2] = { kTradeRealms[0].label, kTradeRealmCount > 1 ? kTradeRealms[1].label : "" };
+			const char* realms[kMaxTradeRealms] = {};
+			const int nRealms = (std::min)(kTradeRealmCount, kMaxTradeRealms);
+			for (int i = 0; i < nRealms; i++) realms[i] = kTradeRealms[i].label;
 			int sel = tradeRealm;
-			if (PobUi::Segmented("##realm", &sel, realms, (std::min)(kTradeRealmCount, 2)) && sel != tradeRealm) {
+			if (PobUi::Segmented("##realm", &sel, realms, nRealms) && sel != tradeRealm) {
 				tradeRealm = sel;
 				// League names are region-specific, so the current pick and the
 				// cached list are both meaningless now: refetch and re-default.
@@ -1127,6 +1135,11 @@ public:
 				leagueUserSet = false;
 				saveTjUi();
 			}
+		}
+		if (const char* note = kTradeRealms[tradeRealm].note) {
+			ImGui::Dummy(ImVec2(0, PobUi::D(2.0f)));
+			indent();
+			PobUi::Hint(note, w);
 		}
 		ImGui::Dummy(ImVec2(0, PobUi::D(6.0f)));
 

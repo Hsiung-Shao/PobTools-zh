@@ -15,6 +15,7 @@
     "monsters.json",
     "ggpk_full.json",
     "ggpk_reverse.json",
+    "unique_flavour.json",
     "ui_tooltips.json"
   ],
   "source_dicts": [

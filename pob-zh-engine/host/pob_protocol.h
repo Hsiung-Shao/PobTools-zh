@@ -28,11 +28,13 @@ bool LooksLikePobUri(const std::wstring& arg);
 
 // Accepts only `(pob|pob2):/*<siteId>/<id>`, case-insensitive scheme, where
 //   siteId = [A-Za-z0-9_-]+
-//   id     = 1..8 path segments of [A-Za-z0-9_-]+ joined by '/', then either an
+//   id     = 1..8 path segments of [A-Za-z0-9_-] or %80..%FF escapes (a non-ASCII
+//            character name) joined by '/', then either an
 //            optional single trailing '/', or a query "?k=v(&k=v)*" with keys
 //            [A-Za-z0-9_-]+ and values of [A-Za-z0-9_.~+-] or %XX escapes
 // and a total length <= 512. (poe.ninja's real buttons are
-// pob://poeninja/overview/code?account=..&name=..&overview=..&type=..; pobb.in
+// pob://poeninja/overview/code?account=..&name=..&overview=..&type=.. and, on
+// profile pages, pob2://poeninja/profile/code/<account>/<league>/<name>; pobb.in
 // sends pob://pobbin/<id>.) No quotes, spaces, backslashes, '#', dot segments
 // or non-ASCII can pass. On success `game` is "poe1" (pob) or "poe2" (pob2) and
 // `normalized` is "<scheme>://<siteid>/<id>" with the scheme and site id

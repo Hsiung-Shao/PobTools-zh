@@ -1833,7 +1833,7 @@ void r_renderer_c::EndFrame()
 
 std::optional<int> r_shaderHnd_c::StackCount() const
 {
-	if (!sh || sh->tex->status != r_tex_c::Status::DONE)
+	if (!sh || (sh->tex->status != r_tex_c::Status::DONE && !sh->tex->deferred))
 		return {};
 	return (int)sh->tex->stackLayers;
 }
@@ -1908,7 +1908,7 @@ void r_renderer_c::GetShaderImageSize(r_shaderHnd_c* hnd, int& width, int& heigh
 {
 	if (hnd)
 	{
-		while (hnd->sh->tex->status < r_tex_c::SIZE_KNOWN) {
+		while (hnd->sh->tex->status < r_tex_c::SIZE_KNOWN && !hnd->sh->tex->fileWidth) {
 			Sleep(1);
 		}
 		width = hnd->sh->tex->fileWidth;

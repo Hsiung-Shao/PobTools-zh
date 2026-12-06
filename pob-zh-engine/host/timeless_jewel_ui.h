@@ -32,9 +32,11 @@ struct TradeRealm {
 	const char* host;     // for URL assembly
 	const wchar_t* hostW; // for HttpsClient
 	bool consoles;        // false => no xbox/sony, the platform row is hidden
+	const char* note = nullptr; // optional hint under the region picker (zh-TW)
 };
 extern const TradeRealm kTradeRealms[];
 extern const int kTradeRealmCount;
+constexpr int kMaxTradeRealms = 4; // the region Segmented's capacity
 
 // One search cannot carry more than this many seed filters.
 constexpr size_t kMaxTradeSeeds = 40;

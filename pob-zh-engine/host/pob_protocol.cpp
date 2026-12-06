@@ -52,6 +52,18 @@ bool scan_query_value(const std::wstring& s, size_t& i)
 	return true;
 }
 
+// One path segment character run: id characters plus "%XX" of a non-ASCII byte
+// (poe.ninja's profile page puts the character name in the path). An escaped
+// ASCII byte could hide '/', '.' or a quote, so it stops the run.
+void scan_path_segment(const std::wstring& s, size_t& i)
+{
+	while (i < s.size()) {
+		if (id_char(s[i])) i++;
+		else if (s[i] == L'%' && i + 2 < s.size() && s[i + 1] >= L'8' && hex_char(s[i + 1]) && hex_char(s[i + 2])) i += 3;
+		else return;
+	}
+}
+
 wchar_t lower_ascii(wchar_t c)
 {
 	return (c >= L'A' && c <= L'Z') ? (wchar_t)(c - L'A' + L'a') : c;
@@ -344,16 +356,16 @@ bool ParsePobUri(const std::wstring& uri, std::wstring* game, std::wstring* norm
 	if (i == siteStart || i >= uri.size() || uri[i] != L'/') return false;
 	std::wstring site = uri.substr(siteStart, i - siteStart);
 	i++; // the one slash between site and id
-	// The id: one or more path segments of [A-Za-z0-9_-] ("<id>" for pobb.in,
+	// The id: one or more path segments of [A-Za-z0-9_-] or non-ASCII %XX ("<id>" for pobb.in,
 	// "overview/code" for poe.ninja), no empty segment, no dots.
 	const size_t idStart = i;
 	int segments = 0;
 	for (;;) {
 		size_t segStart = i;
-		while (i < uri.size() && id_char(uri[i])) i++;
+		scan_path_segment(uri, i);
 		if (i == segStart) return false;
 		if (++segments > 8) return false;
-		if (i < uri.size() && uri[i] == L'/' && i + 1 < uri.size() && id_char(uri[i + 1])) {
+		if (i < uri.size() && uri[i] == L'/' && i + 1 < uri.size() && (id_char(uri[i + 1]) || uri[i + 1] == L'%')) {
 			i++;
 			continue;
 		}
@@ -474,6 +486,10 @@ int RunPobProtocolSelfTest(const std::wstring& exeDir)
 		{ L"pob://poeninja/overview/code?account=Poteitik-3151&name=%25D0%259F%25D0%259E%25D0%25A2&overview=allflame&type=exp", L"poe1",
 		  L"pob://poeninja/overview/code?account=Poteitik-3151&name=%25D0%259F%25D0%259E%25D0%25A2&overview=allflame&type=exp" },
 		{ L"pob://poeninja/x?a=", L"poe1", L"pob://poeninja/x?a=" },                      // empty value
+		// poe.ninja profile page: the character name is the last path segment, percent-encoded UTF-8
+		{ L"pob2://poeninja/profile/code/DevilCATwith2CATs-1536/runesofaldurssf/%E6%83%A1%E9%AD%94%E8%B2%93_%E7%8B%BC%E7%8B%BC%E7%B8%B1%E6%A9%AB%E5%8A%88%E6%96%AC%E8%A7%B8%E7%99%BC%E5%8D%B0%E8%A8%98%E5%99%B4%E6%B2%B9%E9%BE%8D%E7%87%92%E6%AD%BB%E4%BD%A0%E5%91%80", L"poe2",
+		  L"pob2://poeninja/profile/code/DevilCATwith2CATs-1536/runesofaldurssf/%E6%83%A1%E9%AD%94%E8%B2%93_%E7%8B%BC%E7%8B%BC%E7%B8%B1%E6%A9%AB%E5%8A%88%E6%96%AC%E8%A7%B8%E7%99%BC%E5%8D%B0%E8%A8%98%E5%99%B4%E6%B2%B9%E9%BE%8D%E7%87%92%E6%AD%BB%E4%BD%A0%E5%91%80" },
+		{ L"pob://PoeNinja/profile/code/a-1/league/%e6%83%a1/", L"poe1", L"pob://poeninja/profile/code/a-1/league/%e6%83%a1" },
 	};
 	for (const Good& g : good) {
 		std::wstring game, norm;
@@ -499,7 +515,16 @@ int RunPobProtocolSelfTest(const std::wstring& exeDir)
 		L"pob://poeninja/abc/./def",
 		L"pob://poeninja/abc#frag",
 		L"pob://poeninja/abc?x=1#frag",
-		L"pob://poeninja/a%22b",          // percent-escapes only in query values
+		L"pob://poeninja/a%22b",          // path escapes: non-ASCII bytes only
+		L"pob://poeninja/a/%2e%2e/b",
+		L"pob://poeninja/a%2Fb",
+		L"pob://poeninja/a%5Cb",
+		L"pob://poeninja/a%00",
+		L"pob://poeninja/a%7F",
+		L"pob://poeninja/a%252e",
+		L"pob://poeninja/%E6%8",          // truncated path escape
+		L"pob://poeninja/%E6%zz",
+		L"pob://poe%E6ninja/abc",         // escape in the site
 		L"pob://poeninja/x?name=a\"b",    // quote in a query value
 		L"pob://poeninja/x?name=a b",     // space in a query value
 		L"pob://poeninja/x?name=%2",      // truncated escape

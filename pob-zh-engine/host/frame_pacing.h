@@ -8,7 +8,7 @@
 //
 // So the loop is paced here, on three rules independent of the swap chain:
 //
-//   1. Wait for events, with a timeout. Fast cadence (one 60 Hz frame) for a
+//   1. Wait for events, with a timeout. Fast cadence (one 144 Hz frame) for a
 //      short tail after any input, or while the caller says it is busy (a
 //      worker, a timer, a closing sequence); otherwise ten iterations a second.
 //      Any input wakes the wait immediately, so the idle cadence is invisible.
@@ -32,7 +32,7 @@ struct ImDrawData;
 namespace FramePacing {
 
 constexpr double kActiveTail = 0.5;        // seconds of fast cadence after the last input
-constexpr double kActiveWait = 1.0 / 60.0; // fast cadence: one frame at 60 Hz, counted from BeginFrame
+constexpr double kActiveWait = 1.0 / 144.0; // fast cadence: one frame at 144 Hz, counted from BeginFrame
 constexpr double kIdleWait   = 0.1;        // idle and minimised: ten iterations a second
 
 struct Inputs {

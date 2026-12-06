@@ -19,11 +19,15 @@
 
 #include <json.hpp>
 
+#include <ppl.h>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <gli/gli.hpp>
@@ -213,27 +217,17 @@ void PushLayout(lua_State* L, const json& j)
 	lua_setfield(L, -2, "pages");
 }
 
-// PobToolsTextureAtlas(path, key) -> layout | nil, message
-//   path: a texture file, relative to POB's script folder (the working
-//         directory Lua runs in) or absolute.
-//   key:  cache file stem, [A-Za-z0-9_.-] only.
-int l_PobToolsTextureAtlas(lua_State* L)
+struct Atlas { json layout; std::string error; };
+
+Atlas Fail(std::string why) { return { {}, std::move(why) }; }
+
+Atlas Build(const std::string& path, const std::string& key)
 {
-	const char* pathArg = luaL_checkstring(L, 1);
-	const std::string key = luaL_checkstring(L, 2);
-	if (!SafeKey(key)) {
-		lua_pushnil(L);
-		lua_pushstring(L, "bad cache key");
-		return 2;
-	}
-	const fs::path src = fs::u8path(pathArg);
+	if (!SafeKey(key)) return Fail("bad cache key");
+	const fs::path src = fs::u8path(path);
 	std::error_code ec;
 	const auto srcSize = fs::file_size(src, ec);
-	if (ec) {
-		lua_pushnil(L);
-		lua_pushstring(L, ("cannot stat " + std::string(pathArg)).c_str());
-		return 2;
-	}
+	if (ec) return Fail("cannot stat " + path);
 	const auto srcTime = (long long)fs::last_write_time(src, ec).time_since_epoch().count();
 
 	const fs::path dir = CacheDir();
@@ -259,18 +253,13 @@ int l_PobToolsTextureAtlas(lua_State* L)
 				}
 			}
 			if (pagesThere && m.value("srcSize", 0ull) == (unsigned long long)srcSize && m.value("srcTime", 0ll) == srcTime) {
-				PushLayout(L, m["layout"]);
-				return 1;
+				return { m["layout"], {} };
 			}
 		}
 	}
 
 	std::unique_ptr<image_c> img(image_c::LoaderForFile(nullptr, src));
-	if (!img || img->Load(src) || img->tex.empty()) {
-		lua_pushnil(L);
-		lua_pushstring(L, ("cannot load " + std::string(pathArg)).c_str());
-		return 2;
-	}
+	if (!img || img->Load(src) || img->tex.empty()) return Fail("cannot load " + path);
 	const auto& tex = img->tex;
 	const int srcW = (int)tex.extent(0).x, srcH = (int)tex.extent(0).y;
 	const int layers = (int)tex.layers();
@@ -285,12 +274,12 @@ int l_PobToolsTextureAtlas(lua_State* L)
 		std::vector<uint8_t> canvas((size_t)pw * ph * 4, 0);
 		const int first = pageNo * perPage;
 		const int count = (std::min)(perPage, layers - first);
-		for (int i = 0; i < count; i++) {
+		std::atomic<bool> supported = true;
+		Concurrency::parallel_for(0, count, [&](int i) { // each layer has a cell of its own
 			std::vector<uint8_t> px = DecodeLayer(tex, first + i);
 			if (px.empty()) {
-				lua_pushnil(L);
-				lua_pushstring(L, ("unsupported texture format in " + std::string(pathArg)).c_str());
-				return 2;
+				supported = false;
+				return;
 			}
 			if (layerW != srcW || layerH != srcH) {
 				std::vector<uint8_t> small((size_t)layerW * layerH * 4);
@@ -301,12 +290,9 @@ int l_PobToolsTextureAtlas(lua_State* L)
 			for (int r = 0; r < layerH; r++) {
 				memcpy(&canvas[((size_t)(oy + r) * pw + ox) * 4], &px[(size_t)r * layerW * 4], (size_t)layerW * 4);
 			}
-		}
-		if (!WritePng(dir.parent_path() / fs::u8path(page.value("file", "")), pw, ph, canvas.data())) {
-			lua_pushnil(L);
-			lua_pushstring(L, "cannot write the atlas page");
-			return 2;
-		}
+		});
+		if (!supported) return Fail("unsupported texture format in " + path);
+		if (!WritePng(dir.parent_path() / fs::u8path(page.value("file", "")), pw, ph, canvas.data())) return Fail("cannot write the atlas page");
 		pageNo++;
 	}
 
@@ -321,7 +307,36 @@ int l_PobToolsTextureAtlas(lua_State* L)
 		fwrite(body.data(), 1, body.size(), f);
 		fclose(f);
 	}
-	PushLayout(L, layout);
+	return { layout, {} };
+}
+
+// PobToolsTextureAtlas(path, key[, ahead]) -> layout | nil, message
+//   path: a texture file, relative to POB's script folder (the working
+//         directory Lua runs in) or absolute.
+//   key:  cache file stem, [A-Za-z0-9_.-] only.
+//   ahead: true starts the work on another thread and returns nothing; the
+//        next call for the key waits for it.
+int l_PobToolsTextureAtlas(lua_State* L)
+{
+	static auto& ahead = *new std::unordered_map<std::string, std::future<Atlas>>; // never destroyed: nothing may wait while the DLL unloads
+	const std::string path = luaL_checkstring(L, 1), key = luaL_checkstring(L, 2);
+	if (lua_toboolean(L, 3)) {
+		ahead[key] = std::async(std::launch::async, Build, path, key);
+		return 0;
+	}
+	Atlas atlas;
+	if (auto it = ahead.find(key); it != ahead.end()) {
+		atlas = it->second.get();
+		ahead.erase(it);
+	} else {
+		atlas = Build(path, key);
+	}
+	if (!atlas.error.empty()) {
+		lua_pushnil(L);
+		lua_pushstring(L, atlas.error.c_str());
+		return 2;
+	}
+	PushLayout(L, atlas.layout);
 	return 1;
 }
 
