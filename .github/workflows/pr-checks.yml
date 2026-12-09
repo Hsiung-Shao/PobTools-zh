@@ -1,0 +1,98 @@
+# PR 檢查(CI 第 1 階段)
+#
+#   dictionaries  字典/執行期資料 JSON:UTF-8 無 BOM、可解析、無重複 key、
+#                 meta.json 的 locale 與 load_order 正確、沒有 *.bak
+#   ui            新介面(pob-zh-engine/ui):svelte-check、vitest、vite build
+#
+# 只改字典的 PR 只跑字典檢查;只改 UI 的 PR 只跑 UI 檢查。
+# 分支保護請只把最後的「PR checks」設為必要檢查:被略過的工作在那裡算通過,
+# 不會讓 PR 卡在「等待檢查」。
+name: PR checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      dictionaries: ${{ steps.filter.outputs.dictionaries }}
+      ui: ${{ steps.filter.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            # push to main / manual run: check everything
+            echo "dictionaries=true" >> "$GITHUB_OUTPUT"
+            echo "ui=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE_SHA"...HEAD)
+          echo "$changed"
+          match() { echo "$changed" | grep -qE "$1" && echo true || echo false; }
+          echo "dictionaries=$(match '^pob-zh-engine/(dist/Data|host/data)/|\.bak$|^\.github/(scripts/check_json\.py|workflows/pr-checks\.yml)$')" >> "$GITHUB_OUTPUT"
+          echo "ui=$(match '^pob-zh-engine/ui/|^\.github/workflows/pr-checks\.yml$')" >> "$GITHUB_OUTPUT"
+
+  dictionaries:
+    name: Dictionaries (JSON)
+    needs: changes
+    if: needs.changes.outputs.dictionaries == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python .github/scripts/check_json.py
+
+  ui:
+    name: UI (check / test / build)
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pob-zh-engine/ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pob-zh-engine/ui/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
+  # 分支保護唯一要設的必要檢查。任何一項失敗或被取消就失敗;被略過(沒改到)算通過。
+  result:
+    name: PR checks
+    if: always()
+    needs: [changes, dictionaries, ui]
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        run: |
+          echo '${{ toJSON(needs) }}'
+          if ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}; then
+            echo "::error::至少一項檢查失敗"
+            exit 1
+          fi
