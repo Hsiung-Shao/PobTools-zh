@@ -212,20 +212,6 @@ Translation data ships on its own release line (`data-<n>`), separate from the
 program, so a merged translation reaches users without a program update. A new
 language that needs a new font waits for the next program release.
 
-### Automatic checks
-
-Every pull request runs "PR checks" on GitHub; dictionary files must pass before a merge:
-
-- saved as **UTF-8 without a BOM**, valid JSON (no trailing comma after the last entry);
-- **no duplicate keys** in one file — only the last one would take effect and the earlier
-  translation would silently disappear;
-- `meta.json` has `locale` and `load_order`, `locale` matches the folder name, and every file in
-  `load_order` exists;
-- no editor backups (`*.bak`) committed.
-
-You can run the same check from the repository root before sending:
-`python .github/scripts/check_json.py`. A failure is marked on the PR's file view with the file and line.
-
 ## Known limits
 
 - Path of Building's own interface (tabs, calculation labels, config options)
