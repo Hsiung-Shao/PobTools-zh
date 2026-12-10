@@ -62,6 +62,10 @@ pob-zh-engine/dist/Data/*
 # beside every dictionary it saves, and those sit inside the re-included
 # directories above — this line is what keeps them out.
 *.bak
+# 手動留的日期備份(例如 CLAUDE.md.bak-20261015、package_release.ps1.bak-20261112-xxx)
+# 與整包備份資料夾。`*.bak` 只吃結尾是 .bak 的檔,這兩種形狀以前會漏網。
+*.bak-*
+_backup_*/
 
 # Release packaging output
 dist-release/
@@ -141,6 +145,10 @@ github_token.bin.tmp
 # --- Misc --------------------------------------------------
 node_modules/
 **/__pycache__/
+.pytest_cache/
+# Claude Code 的本機狀態:worktree 與個人權限設定(.claude/launch.json 仍追蹤)
+/.claude/worktrees/
+/.claude/settings.local.json
 graphify-out/
 image/
 images/

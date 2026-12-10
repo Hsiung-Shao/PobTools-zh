@@ -14,14 +14,28 @@ PobTools/
 |-- pob-zh-engine/                 PobTools desktop app and translation engine
 |   |-- host/                      Launcher, editors, atlas planner, shared UI theme
 |   |   `-- data/                  Prebuilt runtime data (translated dictionaries, trees)
-|   |       `-- fonts/             Shipped CJK font (installed to Fonts/ beside the exe)
-|   |-- engine/                    SimpleGraphic-derived Lua host
+|   |       |-- fonts/             Shipped CJK font (installed to Fonts/ beside the exe)
+|   |       |-- bridge/            Lua bridge + MCP tool definitions for the headless engine
+|   |       `-- atlas_versions/    Per-season atlas tree data
+|   |-- engine/                    SimpleGraphic-derived Lua host (+ headless bridge/IPC)
 |   |-- translate/                 Runtime translation lookup and hooks
-|   |-- dep/                       Vendored build dependencies (glm, compressonator, ...)
-|   |-- tests/                     Translation integration tests
-|   `-- dist/                      Local deployment package (gitignored)
-`-- docs/                          Install guide and usage guide
+|   |-- ui/                        New interface (Svelte + Vite), hosted via WebView2
+|   |-- libs/                      Lua C modules (LZip, Lua-cURLv3, luasocket, luautf8)
+|   |-- dep/                       Vendored build dependencies (glm, imgui, compressonator, ...)
+|   |-- deps/                      Header-only deps (nlohmann/json)
+|   |-- vcpkg-ports/               Overlay ports for vcpkg.json
+|   |-- runtime_lua/               Lua files installed into engine/lua
+|   |-- win/                       Windows entry point
+|   |-- tests/                     Translation / engine integration tests
+|   |-- dist/                      Local deployment package (gitignored, except dist/Data dictionaries)
+|   |-- ui_*.cpp, *_inject.lua     Upstream SimpleGraphic layout; referenced directly by CMakeLists.txt
+|   `-- CMakeLists.txt
+`-- docs/                          Install, usage and translation guides
 ```
+
+Maintainer-only folders (release scripts under `tools/`, the data pipeline under
+`pob-zh-engine/tools/`, notes under `docs/notes/` and `docs/analysis/`, release
+artifacts under `dist-release/`) are kept local and listed in `.gitignore`.
 
 ## Module Descriptions
 
@@ -39,4 +53,5 @@ PobTools/
 - [README.md](README.md) — overview, download/install for users, build from source. English: [README.en.md](README.en.md).
 - [docs/INSTALL.md](docs/INSTALL.md) — end-user install guide. English: [docs/INSTALL.en.md](docs/INSTALL.en.md).
 - [docs/USAGE.md](docs/USAGE.md) — feature-by-feature usage guide. English: [docs/USAGE.en.md](docs/USAGE.en.md).
+- [docs/TRANSLATING.md](docs/TRANSLATING.md) — how to fix a translation and open a PR. English: [docs/TRANSLATING.en.md](docs/TRANSLATING.en.md).
 - [pob-zh-engine/README_PobTools.md](pob-zh-engine/README_PobTools.md) — engine-in-exe architecture.
