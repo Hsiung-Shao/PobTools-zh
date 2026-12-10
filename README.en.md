@@ -2,6 +2,14 @@
 
 [繁體中文](README.md) | **English**
 
+> [!IMPORTANT]
+> **This project is no longer maintained (December 2026)**
+>
+> Why: after watching [Solved Exile](https://solvedexile.com/) over the past few days, it updates incredibly fast and appears to support Traditional Chinese almost everywhere. I can't think of a reason not to use it.
+>
+> We recommend switching to [Solved Exile](https://solvedexile.com/). Existing releases remain available for download, but no new versions or translation data updates will be published.
+> The GGPK extraction tooling has been handed over to the ExileAppraiser project. Thank you all for your support!
+
 A **Traditional Chinese localization tool for Path of Building (POB)** that uses the
 local game client files as its translation source. It injects the translation and the
 localized UI from *outside* POB in a "zero-pollution" way: **your original POB is never

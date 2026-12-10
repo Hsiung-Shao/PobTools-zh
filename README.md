@@ -2,6 +2,14 @@
 
 **繁體中文** | [English](README.en.md)
 
+> [!IMPORTANT]
+> **本專案已停止更新(2026-12)**
+>
+> 停止更新理由:[Solved Exile](https://solvedexile.com/) 這幾天看下來更新速度實在是太快了,且應該幾乎全面支援繁體中文,我想不到不用他的理由。
+>
+> 推薦改用 [Solved Exile](https://solvedexile.com/)。現有版本仍可下載使用,但之後不會再發布新版本或翻譯資料更新;
+> GGPK 抽取工具相關資料已轉交給 ExileAppraiser 專案。感謝大家一路以來的支持!
+
 以本機遊戲檔為翻譯來源的 **Path of Building(POB)繁體中文化工具**。用「零污染」方式
 在 POB 外層注入繁中翻譯與介面,**不修改你原本的 POB**,POB 自我更新也不會壞掉。
 
