@@ -39,7 +39,6 @@ the "localization breaks every time POB updates" problem this project set out to
 | Localized POB launcher    | Supports POE1 and POE2; UI language switchable between Traditional Chinese / Simplified Chinese / Korean / English |
 | Translation editor        | Built-in dictionary editor; edit or add translations on the spot                              |
 | Filter editor             | NeverSink tier-list style item filter editor, with Chinese display and icons                  |
-| Atlas strategy            | Atlas passive tree planner: multiple builds, export / share codes, **auto-update for new leagues** |
 | Timeless jewel calculator | Timeless jewel seed calculation, with Chinese search and trade-site links                     |
 | Switchable font           | Noto Sans TC (OFL) by default; swap in any `.ttf` at any time                                 |
 

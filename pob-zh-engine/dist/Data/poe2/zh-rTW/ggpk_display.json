@@ -3877,6 +3877,20 @@
     "[(15-25)% increased Magnitude of Damaging Ailments you inflict with Critical Hits]": "[增加(15-25)%你以暴擊施加之傷害型異常狀態的幅度]",
     "[Notable Passive Skills in Radius also grant (3-7)% increased Charm Charges gained]": "[範圍內核心天賦也會賦予 增加(3-7)%護符充能獲取]",
     "[Notable Passive Skills in Radius also grant (1-2)% increased Skill Speed while Shapeshifted]": "[範圍內核心天賦也會賦予 你變形期間，增加(1-2)%技能速度]",
-    "[Small Passive Skills in Radius also grant (1-2)% increased Charm Effect Duration]": "[範圍內小型天賦也會賦予 增加(1-2)%護符效果持續時間]"
+    "[Small Passive Skills in Radius also grant (1-2)% increased Charm Effect Duration]": "[範圍內小型天賦也會賦予 增加(1-2)%護符效果持續時間]",
+    "[(45-54)% increased Physical Damage/+(98-123) to Accuracy Rating]": "[增加(45-54)%物理傷害/+(98-123)命中值]",
+    "[(55-64)% increased Physical Damage/+(124-149) to Accuracy Rating]": "[增加(55-64)%物理傷害/+(124-149)命中值]",
+    "[(75-79)% increased Physical Damage/+(175-200) to Accuracy Rating]": "[增加(75-79)%物理傷害/+(175-200)命中值]",
+    "[(65-74)% increased Physical Damage/+(150-174) to Accuracy Rating]": "[增加(65-74)%物理傷害/+(150-174)命中值]",
+    "[Gain (25-27)% of Damage as Extra Fire Damage]": "[獲得等同於傷害(25-27)%的額外火焰傷害]",
+    "[Gain (49-54)% of Damage as Extra Fire Damage]": "[獲得等同於傷害(49-54)%的額外火焰傷害]",
+    "[(20-24)% increased Physical Damage/+(21-46) to Accuracy Rating]": "[增加(20-24)%物理傷害/+(21-46)命中值]",
+    "[(110-154)% increased Physical Damage/15% reduced Attack Speed]": "[增加(110-154)%物理傷害/減少15%攻擊速度]",
+    "[(35-44)% increased Physical Damage/+(73-97) to Accuracy Rating]": "[增加(35-44)%物理傷害/+(73-97)命中值]",
+    "[(25-34)% increased Physical Damage/+(47-72) to Accuracy Rating]": "[增加(25-34)%物理傷害/+(47-72)命中值]",
+    "[(15-19)% increased Physical Damage/+(16-20) to Accuracy Rating]": "[增加(15-19)%物理傷害/+(16-20)命中值]",
+    "[Inflict Anaemia on Hit/Anaemia allows +(2-3) Corrupted Blood debuffs to be inflicted on enemies]": "[擊中時施加缺血/缺血允許敵人被施加+(2-3)層腐化之血減益]",
+    "[You can apply an additional Curse/(5-15)% increased Curse Magnitudes]": "[你可以施加1個額外的詛咒/增加(5-15)%詛咒幅度]",
+    "[(15-20)% increased Physical Damage/+(7-10) to all Attributes]": "[增加(15-20)%物理傷害/+(7-10)點全部能力值]"
   }
 }

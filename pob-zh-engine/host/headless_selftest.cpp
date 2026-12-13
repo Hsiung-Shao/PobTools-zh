@@ -308,6 +308,90 @@ int RunBridgeCall(const std::wstring& exeDir, const std::wstring& pobDir,
 	return rc;
 }
 
+// The loadout drop-down (Build.lua SyncLoadouts) on the loaded build, for either game. POB up to 2.67
+// lists "New Loadout" (a name dialog); later ones list "Manage", a dialog that also renames, copies and
+// deletes. Leaves the build with other loadouts than it had: the caller loads it again.
+static void LoadoutChecks(HeadlessProc::Child& child)
+{
+	auto find = [](const json& r, const char* key, const std::string& value) {
+		if (r.contains("entries"))
+			for (auto& e : r["entries"]) if (e.value(key, "") == value) return e;
+		return json::object();
+	};
+	json lo, made, bad, again, picked;
+	const bool okLo = child.Call("list_loadouts", json::object(), lo, 60000);
+	const bool managed = !find(lo, "action", "manage").empty();
+	const int entry = find(lo, "action", managed ? "manage" : "new").value("index", 0);
+	const bool okNew = entry > 0 && child.Call("loadout_op", json{{"op", "new"}, {"title", "bridge loadout"}}, made, 60000);
+	const int madeIdx = find(made, "label", "bridge loadout").value("index", 0);
+	const bool okBad = child.Call("loadout_op", json{{"op", "new"}, {"title", "  "}}, bad, 60000);
+	const bool okPick = madeIdx > 0 && child.Call("select_loadout", json{{"index", madeIdx}}, picked, 60000);
+	check("list_loadouts/loadout_op: POB's loadout list, a new named loadout is added and can be switched to (a nameless one is refused)",
+	      okLo && okNew && madeIdx > 0 && okPick && picked.value("selIndex", 0) == madeIdx && !okBad && child.Alive(),
+	      std::string(managed ? "Manage" : "New Loadout") + " entry=" + std::to_string(entry) + " made=" + std::to_string(madeIdx) +
+	          " sel=" + std::to_string(picked.value("selIndex", 0)) + " bad=" + std::to_string(okBad) + " " + made.dump().substr(0, 260));
+
+	// the entry that opens a dialog: never dropped in silence
+	json silent, named;
+	const int entry2 = find(picked, "action", managed ? "manage" : "new").value("index", 0);
+	const bool okSilent = child.Call("select_loadout", json{{"index", entry2}}, silent, 60000);
+	const bool okNamed = entry2 > 0 && child.Call("select_loadout", json{{"index", entry2}, {"title", "bridge second"}}, named, 60000);
+	check("select_loadout on POB's New Loadout / Manage entry: refused without a name, adds a loadout with one",
+	      entry2 > 0 && !okSilent && okNamed && !find(named, "label", "bridge second").empty() && child.Alive(),
+	      "silent=" + std::to_string(okSilent) + " " + named.dump().substr(0, 260));
+
+	json rn;
+	if (!managed) {
+		check("loadout_op rename on a POB without the Manage dialog is refused",
+		      !child.Call("loadout_op", json{{"op", "rename"}, {"row", 1}, {"title", "x"}}, rn, 60000) && child.Alive(), rn.dump().substr(0, 200));
+		return;
+	}
+	json taken, cp, del, first, specs, ts;
+	const bool okTaken = child.Call("loadout_op", json{{"op", "new"}, {"title", "bridge loadout"}}, taken, 60000);
+	const int row = find(named, "label", "bridge loadout").value("row", 0);
+	const bool okRn = row > 0 && child.Call("loadout_op", json{{"op", "rename"}, {"row", row}, {"title", "bridge renamed"}}, rn, 60000);
+	const bool okCp = okRn && child.Call("loadout_op", json{{"op", "copy"}, {"row", row}, {"title", "bridge copy"}}, cp, 60000);
+	check("loadout_op on the Manage dialog: a taken name is reported and changes nothing, rename and copy do what they say",
+	      okTaken && taken.value("nameTaken", false) && taken["entries"].size() == named["entries"].size() &&
+	          okRn && !find(rn, "label", "bridge renamed").empty() && find(rn, "label", "bridge loadout").empty() &&
+	          okCp && !find(cp, "label", "bridge copy").empty() && cp["entries"].size() == rn["entries"].size() + 1 && child.Alive(),
+	      "row=" + std::to_string(row) + " " + cp.dump().substr(0, 400));
+
+	// Deleting the active first loadout leaves the active index at 1, where POB itself goes on showing
+	// the tree just removed: give it points, so the tree in use can be told from the empty one after it.
+	int firstIdx = 0, activePoints = -1, inUse = -1;
+	for (auto& e : cp.value("entries", json::array())) if (e.value("row", 0) == 1) firstIdx = e.value("index", 0);
+	const size_t before = cp.value("entries", json::array()).size();
+	const bool okFirst = firstIdx > 0 && child.Call("select_loadout", json{{"index", firstIdx}}, first, 60000);
+	json ft, td, tc;
+	int deletedPoints = 0;
+	if (okFirst && child.Call("get_tree_state", json::object(), ft, 60000) &&
+	    child.Call("tree_data", json{{"version", ft.value("treeVersion", "")}}, td, 120000)) {
+		std::set<long long> alloc;
+		for (auto& id : ft["allocatedNodes"]) alloc.insert(id.get<long long>());
+		for (auto& [k, n] : td["nodes"].items()) {
+			const long long id = n.value("id", -1LL);
+			if (alloc.count(id) || n.value("type", "") != "Normal" || n.contains("asc")) continue;
+			bool next = false;
+			for (auto& l : n.value("linked", json::array())) if (alloc.count(l.get<long long>())) next = true;
+			if (!next) continue;
+			// (PoE2's travel nodes ask which attribute they give)
+			if (child.Call("tree_click", json{{"id", id}}, tc, 60000) && tc.contains("needsAttribute"))
+				child.Call("tree_click", json{{"id", id}, {"attribute", 2}}, tc, 60000);
+			if (child.Call("get_tree_state", json::object(), ft, 60000)) deletedPoints = ft.value("points", json::object()).value("used", 0);
+			break;
+		}
+	}
+	const bool okDel = okFirst && child.Call("loadout_op", json{{"op", "delete"}, {"row", 1}}, del, 60000);
+	if (okDel && child.Call("list_specs", json::object(), specs, 60000))
+		for (auto& sp : specs["specs"]) if (sp.value("active", false)) activePoints = sp.value("points", -1);
+	if (okDel && child.Call("get_tree_state", json::object(), ts, 60000)) inUse = ts.value("points", json::object()).value("used", -1);
+	check("loadout_op delete: the active first loadout goes and the next one's tree is the one in use",
+	      okDel && del["entries"].size() + 1 == before && deletedPoints > 0 && activePoints >= 0 && activePoints != deletedPoints && activePoints == inUse && child.Alive(),
+	      "entries=" + std::to_string(before) + "->" + std::to_string(del.value("entries", json::array()).size()) +
+	          " deleted points=" + std::to_string(deletedPoints) + " points=" + std::to_string(activePoints) + " in use=" + std::to_string(inUse) + " " + (okDel ? "" : del.dump().substr(0, 200)));
+}
+
 int RunHeadlessSelfTest(const std::wstring& exeDir, const std::wstring& pobDirOverride)
 {
 	g_rep.clear(); g_fail = 0; g_pass = 0;
@@ -2379,26 +2463,7 @@ int RunHeadlessSelfTest(const std::wstring& exeDir, const std::wstring& pobDirOv
 			           : fu.dump().substr(0, 200));
 		}
 
-		// the loadout drop-down (Build.lua SyncLoadouts)
-		json lo, lo2;
-		bool okLo = okLoad && child.Call("list_loadouts", json::object(), lo, 60000);
-		int newLoadout = 0;
-		if (okLo) for (auto& e : lo["entries"]) if (e.value("label", "") == "New Loadout") newLoadout = e.value("index", 0);
-		bool okLo2 = newLoadout > 0 && child.Call("select_loadout", json{{"index", newLoadout}, {"title", "bridge loadout"}}, lo2, 60000);
-		bool madeLoadout = false;
-		if (okLo2) for (auto& e : lo2["entries"]) if (e.value("label", "").find("bridge loadout") != std::string::npos) madeLoadout = true;
-		int newAfter = 0, madeIdx = 0;
-		if (okLo2) for (auto& e : lo2["entries"]) {
-			if (e.value("label", "") == "New Loadout") newAfter = e.value("index", 0);
-			if (e.value("label", "").find("bridge loadout") != std::string::npos) madeIdx = e.value("index", 0);
-		}
-		json loBad, loPick;
-		bool okLoBad = newAfter > 0 && child.Call("select_loadout", json{{"index", newAfter}}, loBad, 60000);
-		bool okLoPick = madeIdx > 0 && child.Call("select_loadout", json{{"index", madeIdx}}, loPick, 60000);
-		check("list_loadouts/select_loadout: POB's loadout list, and New Loadout answered with a name adds one and it can be switched to (a nameless one is refused)",
-		      okLo && lo["entries"].size() >= 2 && madeLoadout && okLoPick && !okLoBad && child.Alive(),
-		      "new=" + std::to_string(newLoadout) + " made=" + std::to_string(madeLoadout) + " bad=" + std::to_string(okLoBad) + " " +
-                  (okLo2 ? lo2["entries"].dump().substr(0, 260) : lo2.dump().substr(0, 200)));
+		if (okLoad) LoadoutChecks(child);
 
 		// back to the build as saved, so the rest of the run sees its sets. Not select_loadout{2}: a build
 		// with no named loadout lists only the one just made there, leaving its empty item set active.
@@ -2901,6 +2966,10 @@ int RunHeadlessSelfTestPoe2(const std::wstring& exeDir, const std::wstring& pobD
 		json nb, cls;
 		bool okNew = child.Call("new_build", json::object(), nb, 120000);
 		check("new_build", okNew, nb.dump().substr(0, 200));
+		if (okNew) {
+			LoadoutChecks(child);
+			okNew = child.Call("new_build", json::object(), nb, 120000);
+		}
 		bool okCls = child.Call("list_classes", json::object(), cls, 30000);
 		size_t nCls = okCls ? cls["classes"].size() : 0;
 		bool ascOk = nCls > 0;
@@ -2928,25 +2997,44 @@ int RunHeadlessSelfTestPoe2(const std::wstring& exeDir, const std::wstring& pobD
 		ULONGLONG t0 = GetTickCount64();
 		bool okTa = !version.empty() && child.Call("tree_assets", json{{"version", version}}, ta, 300000);
 		ULONGLONG firstMs = GetTickCount64() - t0;
-		int cacheRects = 0;
-		std::string oneCacheFile;
+		// Up to tree 0_5 the art is DDS arrays the engine decodes into PNG pages under PobTools\cache;
+		// from 1_0 it is webp sheets in the install. Either way: the sheets exist and every node icon has art.
+		std::string noFile, noArt;
+		int icons = 0;
 		if (okTa) {
-			for (auto& [k, r] : ta["assets"].items()) {
-				std::string f = r.value("file", "");
-				if (f.rfind("cache:", 0) == 0) { cacheRects++; if (oneCacheFile.empty()) oneCacheFile = f.substr(6); }
+			for (auto& [file, size] : ta["sheets"].items()) {
+				std::wstring onDisk = file.rfind("cache:", 0) == 0 ? exeDir + L"PobTools\\cache\\" + widen(file.substr(6)) : sandbox + L"\\" + widen(file);
+				for (auto& ch : onDisk) if (ch == L'/') ch = L'\\';
+				if (GetFileAttributesW(onDisk.c_str()) == INVALID_FILE_ATTRIBUTES) noFile += file + " ";
+			}
+			if (okTd) for (auto& [k, n] : td["nodes"].items()) {
+				// POB draws a mastery ("OnlyImage") by its effect image, never its icon
+				const bool onlyImage = n.value("type", "") == "OnlyImage" || n.value("type", "") == "Mastery";
+				const std::string icon = n.value(onlyImage ? "effectImage" : "icon", "");
+				if (icon.empty() || n.value("type", "") == "ClassStart" || n.value("type", "") == "AscendClassStart") continue;
+				icons++;
+				if (!ta["assets"].contains(icon)) noArt += k + ":" + icon + " ";
 			}
 		}
-		std::wstring onDisk = exeDir + L"PobTools\\cache\\" + widen(oneCacheFile);
-		for (auto& ch : onDisk) if (ch == L'/') ch = L'\\';
-		check("tree_assets: every DDS array decoded into cached PNG pages (no missing sheets)",
-		      okTa && ta["missingSheets"].empty() && cacheRects > 500 && GetFileAttributesW(onDisk.c_str()) != INVALID_FILE_ATTRIBUTES,
-		      "cacheRects=" + std::to_string(cacheRects) + " ms=" + std::to_string(firstMs) + " missing=" + (okTa ? ta["missingSheets"].dump().substr(0, 200) : ta.dump().substr(0, 200)));
+		check("tree_assets: every sheet is there and every node has its art",
+		      okTa && ta["missingSheets"].empty() && noFile.empty() && icons > 3000 && noArt.empty(),
+		      "icons=" + std::to_string(icons) + " ms=" + std::to_string(firstMs) + " noFile=" + noFile.substr(0, 200) + " noArt=" + noArt.substr(0, 300) +
+		          " missing=" + (okTa ? ta["missingSheets"].dump().substr(0, 200) : ta.dump().substr(0, 200)));
 		t0 = GetTickCount64();
 		json ta2;
 		bool okTa2 = child.Call("tree_assets", json{{"version", version}}, ta2, 60000);
 		ULONGLONG secondMs = GetTickCount64() - t0;
 		check("tree_assets again answers from the cache (unchanged art is not decoded twice)", okTa2 && secondMs < 5000 && secondMs * 3 < firstMs + 3000,
 		      "first=" + std::to_string(firstMs) + "ms second=" + std::to_string(secondMs) + "ms");
+
+		if (IsDir(sandbox + L"\\TreeData\\0_5")) {
+			json old;
+			int cacheRects = 0;
+			const bool okOld = child.Call("tree_assets", json{{"version", "0_5"}}, old, 300000);
+			if (okOld) for (auto& [k, r] : old["assets"].items()) if (r.value("file", "").rfind("cache:", 0) == 0) cacheRects++;
+			check("tree_assets of the 0_5 tree: every DDS array decoded into cached PNG pages", okOld && old["missingSheets"].empty() && cacheRects > 500,
+			      "cacheRects=" + std::to_string(cacheRects) + (okOld ? " missing=" + old["missingSheets"].dump().substr(0, 200) : " " + old.dump().substr(0, 200)));
+		}
 
 		// A path from the class start: breadth-first over POB's links, normal nodes only, so every click is adjacent.
 		int startId = 0;
@@ -3314,7 +3402,8 @@ int RunHeadlessSelfTestPoe2(const std::wstring& exeDir, const std::wstring& pobD
 		check("get_calcs: PoE2's CalcSections laid out", okGc && gc["sections"].size() > 10, okGc ? "" : gc.dump().substr(0, 200));
 
 		// share code and save oracle
-		json ex, dec;
+		json ex, dec, stExp;
+		const double avgExp = child.Call("get_stats", json::object(), stExp, 30000) ? stExp["stats"].value("AverageDamage", 0.0) : 0.0;
 		bool okEx = child.Call("export_code", json::object(), ex, 60000);
 		bool okDec = okEx && child.Call("decode_code", json{{"code", ex.value("code", "")}}, dec, 60000);
 		check("export_code -> decode_code on a PoE2 build", okDec, dec.dump().substr(0, 200));
@@ -3347,8 +3436,8 @@ int RunHeadlessSelfTestPoe2(const std::wstring& exeDir, const std::wstring& pobD
 		bool okStImp = okImp && child.Call("get_stats", json::object(), stImp, 30000);
 		double avgImp = okStImp ? stImp["stats"].value("AverageDamage", 0.0) : -1;
 		check("import_code{replace} of the build's own code gives the same AverageDamage",
-		      okStImp && std::fabs(avgImp - avg) <= 1e-9 * std::fmax(1.0, std::fabs(avg)),
-		      std::to_string(avgImp) + " vs " + std::to_string(avg) + (okImp ? "" : " " + imp.dump().substr(0, 200)));
+		      okStImp && avgExp > 0 && std::fabs(avgImp - avgExp) <= 1e-9 * std::fmax(1.0, std::fabs(avgExp)),
+		      std::to_string(avgImp) + " vs " + std::to_string(avgExp) + " (after add_group " + std::to_string(avg) + ", group " + (okAg ? ag.value("index", json()).dump() : "?") + ")" + (okImp ? "" : " " + imp.dump().substr(0, 200)));
 
 		// PoE2's tree list: its PassiveSpecListControl and reset dialog (no links, no tattoos)
 		{

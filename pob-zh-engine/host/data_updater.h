@@ -1,4 +1,4 @@
-// Shared shell of the two data updaters (AtlasUpdater, PassiveTreeUpdater): one
+// Shell of the data updater (PassiveTreeUpdater): one
 // worker thread fed by a command queue, a mutex-guarded Status the main thread
 // snapshots with Poll() each frame, and a once-per-day check throttle.
 // Subclasses supply the record load, doCheck and doUpdate.

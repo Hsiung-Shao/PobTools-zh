@@ -216,7 +216,7 @@ static std::string MsgDataApplied(const std::string& tag)
 	return std::string(kMsgDataDone) + tag + kMsgDataEffective;
 }
 
-// ---- small helpers (same conventions as atlas_update.cpp) ------------------
+// ---- small helpers  ------------------
 
 static bool write_file_bytes(const std::wstring& path, const void* data, size_t size)
 {
@@ -414,15 +414,7 @@ bool IsTranslationDataRel(const std::wstring& rel)
 		const std::wstring leaf = rest.substr(slash + 1);
 		return !leaf.empty() && leaf.find(L'\\') == std::wstring::npos && ends_with(leaf, L".json");
 	}
-	// ⚠ Data\atlas_versions\<tag>\atlas_tree_zh.json used to be here and is
-	// deliberately NOT any more. A season folder is only adopted when
-	// atlas_tree_poe1.json + atlas_tree_zh.json + atlas\ are ALL present
-	// (atlas_version_index.cpp, adoptFromDisk); putting one of the three in the
-	// other zip splits the season in half, and anyone who has the app pack but
-	// not yet the matching data pack loses the whole new league -- on the day the
-	// league starts, which is exactly when it hurts most. The atlas text is
-	// machine-fetched and rebuilt by the in-app updater anyway; translating it is
-	// not a PR-shaped job (the same argument .gitignore already makes).
+	// Leftovers of the retired atlas planner (installs older than its removal): never translation data.
 	if (tail.compare(0, 15, L"atlas_versions\\") == 0) return false;
 
 	// The stamp itself is translation data: it must be swapped by the same
@@ -2461,10 +2453,7 @@ int RunAppUpdateSelfTest(const std::wstring& exeDir)
 			{ L"Data\\poe1\\zh-rTW\\notes.txt",                false }, // not a dictionary
 			{ L"Data\\poe1\\ui.json",                          false }, // missing locale level
 			{ L"Data\\poe1\\zh-rTW\\sub\\ui.json",             false }, // one level too deep
-			// ⚠ atlas_tree_zh.json moved OUT of the translation set in v0.19.0: a
-			// season folder needs all three of its files at once, so splitting it
-			// across the two zips makes a new league invisible to anyone who only
-			// took the app pack. This case is the one guarding that decision.
+			// leftovers of the retired atlas planner
 			{ L"Data\\atlas_versions\\3.29\\atlas_tree_zh.json",   false },
 			{ L"Data\\atlas_versions\\3.29\\atlas_tree_poe1.json", false },
 			{ L"Data\\atlas_index.json",                       false },

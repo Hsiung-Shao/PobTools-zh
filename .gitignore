@@ -52,11 +52,6 @@ pob-zh-engine/dist/Data/*
 # glob 清單);打包腳本那份在 v0.19.0 刪掉了,改成呼叫 `--translation-data-list`
 # 走訪 staging、用 IsTranslationDataRel() 本人判定。這裡是唯一剩下的第二份,
 # 改一處要同步另一處。
-# 一個刻意的差異:atlas_versions/*/atlas_tree_zh.json 不在這裡。輿圖資料是程式
-# 抓取重建、再經 prune/fresh 過濾的,手改一份放進 repo 只會在載入時被覆蓋或剝
-# 掉,翻譯輿圖不是 PR 形狀的工作。**它同樣不在翻譯資料包裡**(見 app_update.cpp
-# 的註解):一個賽季資料夾要三個檔同時存在才會被採納,拆包會讓只裝主檔的人在新
-# 賽季開賽當天整季隱形。
 
 # Editor backups, wherever they land. The translation editor writes a .bak
 # beside every dictionary it saves, and those sit inside the re-included
@@ -164,3 +159,6 @@ dist-faulttest/
 # 維護者翻譯來源資料,只留本地
 /CnTranslationData/
 /Poe2MarketZh Data/
+
+# 本機測試部署(POB 本體+測試建置),不進版控
+/PobTools-Test/

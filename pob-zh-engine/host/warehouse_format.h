@@ -1,4 +1,4 @@
-// 倉庫收益統計 — how money is written, shared by the revenue panel and the atlas planner's cost card (one definition,
+// 倉庫收益統計 — how money is written (one definition,
 // so a value never reads "3.2 d" in one window and "640 c" in the other).
 #pragma once
 

@@ -3,39 +3,11 @@
 // POESESSID until the official OAuth application is approved (see warehouse_provider.h).
 #pragma once
 
-#include <functional>
 #include <string>
 
 class IToolPanel;
 
 IToolPanel* CreateWarehousePanel();
-
-// What a host embedding the revenue panel adds -- the atlas planner's 收益 and
-// 設定 tabs. Every member is optional.
-struct WarehouseEmbed {
-	// Both drawn inside the panel's frame and ID scope. topCard fills a card beside the revenue page's 主要增減 (the
-	// project's per-map cost): the panel draws the padded card (PobUi::CardBegin) and calls this for its content, laid
-	// out in PobUi::CardInnerWidth(). settingsBottom closes the settings page's left column (the revenue-record buttons).
-	std::function<void()> topCard, settingsBottom;
-	// Unused (the card is as tall as its content); kept so an older host still compiles.
-	std::function<float()> topCardHeight;
-	// The right end of the revenue page's action row (the atlas planner's
-	// 「綁定到「方案」」 button and its dialog). topBarWidth says how wide it is,
-	// so the panel can right-align it; topBar draws it from the cursor.
-	std::function<void()> topBar;
-	std::function<float()> topBarWidth;
-	// Set: the host's own tab bar picks the page (0 = 收益, 1 = 說明, 2 = 設定;
-	// anything else reads as 收益) and the panel draws no tab bar of its own.
-	// Null: the panel offers 「收益 / 說明 / 設定」 itself.
-	const int* page = nullptr;
-	// With `page` set: how the panel asks the host to show another page (the
-	// 「前往設定」 action of a setup banner). Null = the banner has no action.
-	std::function<void(int)> goPage;
-};
-
-// CreateWarehousePanel() keeps its plain signature: the launcher and the panel
-// selftest take its address.
-IToolPanel* CreateWarehousePanelEmbedded(const WarehouseEmbed& embed);
 
 void ShowWarehouseTool(const std::wstring& exeDir, const std::wstring& game,
                        const std::wstring& locale);

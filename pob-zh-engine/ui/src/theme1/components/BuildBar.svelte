@@ -8,6 +8,7 @@
   import type { SelOption } from "$lib/select";
   import { app } from "$lib/state.svelte";
   import ClassChangeDialog from "$lib/ui/ClassChangeDialog.svelte";
+  import LoadoutDialogs from "$lib/ui/LoadoutDialogs.svelte";
   import Select from "$lib/ui/Select.svelte";
   import MinionLibrary from "$lib/ui/MinionLibrary.svelte";
 
@@ -15,46 +16,7 @@
   let levelDraft = $state<string>("");
   // Build.lua's loadout drop-down: one pick switches tree, items, skills and config
   let loadouts = $state<import("$lib/bridge").LoadoutList | null>(null);
-  let loadoutRev = "";
-  let newLoadout = $state<string | null>(null);
-  $effect(() => {
-    const rev = app.dataRev;
-    if (!app.loaded) return;
-    if (rev === loadoutRev) return;
-    loadoutRev = rev;
-    untrack(async () => {
-      try {
-        loadouts = await api.listLoadouts();
-      } catch {
-        loadouts = null;
-      }
-    });
-  });
-  async function pickLoadout(v: string) {
-    const i = Number(v);
-    const e = loadouts?.entries.find((x) => x.index === i);
-    if (!e) return;
-    if (e.label === "New Loadout") {
-      newLoadout = "";
-      return;
-    }
-    const r = await app.run(() => api.selectLoadout(i));
-    if (r) {
-      loadouts = r;
-      await app.refresh();
-    }
-  }
-  async function makeLoadout() {
-    const title = (newLoadout ?? "").trim();
-    const i = loadouts?.entries.find((x) => x.label === "New Loadout")?.index;
-    newLoadout = null;
-    if (!title || !i) return;
-    const r = await app.run(() => api.selectLoadout(i, title));
-    if (r) {
-      loadouts = r;
-      await app.refresh();
-    }
-  }
+  let loadoutDialogs = $state<LoadoutDialogs>();
 
   // POB's spectre / beast library (Build.lua's Manage Spectres...)
   let library = $state<"spectre" | "beast" | null>(null);
@@ -212,7 +174,7 @@
       <span class="k">{t("bar.mainSkill")}</span>
       <Select class={selectClass} ariaLabel={t("bar.mainSkill")} value={h.mainSocketGroup.index} options={dd(h.mainSocketGroup.list)} onchange={(v) => setField("mainSocketGroup", Number(v))} />
       {#if loadouts && loadouts.entries.length > 1}
-        <Select class={selectClass} value={String(loadouts.selIndex)} title={t("bar.loadout")} options={loadouts.entries.map((e) => ({ value: String(e.index), label: e.kind === "loadout" ? e.label : e.labelZh || e.label, disabled: e.kind === "header" }))} onchange={(v) => pickLoadout(String(v))} />
+        <Select class={selectClass} value={String(loadouts.selIndex)} title={t("bar.loadout")} options={loadouts.entries.map((e) => ({ value: String(e.index), label: e.kind === "loadout" ? e.label : e.action === "manage" ? t("bar.manageLoadouts") : e.labelZh || e.label, disabled: e.kind === "header" }))} onchange={(v) => loadoutDialogs?.pick(Number(v))} />
       {/if}
       {#if h.mainSkill}
         <Select class={selectClass} value={h.mainSkill.index} disabled={h.mainSkill.enabled === false} options={dd(h.mainSkill.list)} onchange={(v) => setField("mainSkill", Number(v))} />
@@ -263,20 +225,7 @@
     <MinionLibrary kind={library} onclose={() => (library = null)} />
   {/if}
 
-  {#if newLoadout !== null}
-    <div class="modal">
-      <div class="dialog">
-        <div class="label">{t("bar.newLoadout")}</div>
-        <p class="dim">{t("bar.newLoadoutHint")}</p>
-        <!-- svelte-ignore a11y_autofocus -->
-        <input class="input" autofocus bind:value={newLoadout} onkeydown={(e) => e.key === "Enter" && makeLoadout()} />
-        <div class="dlg-actions">
-          <button class="btn ghost" onclick={() => (newLoadout = null)}>{t("tree.cancel")}</button>
-          <button class="btn primary" disabled={!newLoadout.trim()} onclick={makeLoadout}>OK</button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <LoadoutDialogs bind:this={loadoutDialogs} bind:loadouts />
 
   {#if saveAsOpen}
     <div class="modal">

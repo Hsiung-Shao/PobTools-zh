@@ -27,7 +27,6 @@
 	/* tool buttons */                                                                               \
 	X(editor,            u8"翻譯編輯器(Beta)",             u8"Translation editor (Beta)")             \
 	X(filterEditor,      u8"過濾器編輯器",                 u8"Filter editor")                         \
-	X(atlasPlanner,      u8"輿圖策略",                     u8"Atlas strategy")                        \
 	X(timelessJewel,     u8"軍團珠寶",                     u8"Timeless jewel")                        \
 	X(warehouseTool,     u8"倉庫收益",                     u8"Stash tracker")                         \
 	X(modernUiTool,      u8"新介面(Beta)",                 u8"Modern UI (Beta)")                      \
@@ -292,11 +291,8 @@
 	X(importNeedPoe2,    u8"PoE2 的流派未匯入，請先下載 PoE2 版 POB。", u8" PoE2 builds were not imported: download the PoE2 POB first.") \
 	X(launchBlockedUpdating, u8"更新下載中，完成後即可啟動", u8"An update is downloading; you can launch once it is done") \
 	X(editorName,        u8"翻譯編輯器",                   u8"Translation editor")                    \
-	X(bossProfitTool,    u8"王戰收益",                     u8"Boss profit")                           \
-	X(tipBossProfit,     u8"各王掉落期望值、門票與利潤",   u8"Expected drops, entry cost and profit per boss") \
 	X(warehouseBadge,    u8"PoE1 國際服",                  u8"PoE1 international")                    \
 	X(tipFilter,         u8"編輯 .filter、預覽掉落外觀",   u8"Edit .filter files, preview how drops look") \
-	X(tipAtlas,          u8"配點、地圖格、星盤與每張圖成本", u8"Passives, map device, astrolabes and the cost of each map") \
 	X(tipTimeless,       u8"查種子對天賦的影響、找想要的種子", u8"See what a seed changes, find the seed you want") \
 	X(tipWarehouse,      u8"快照倉庫，算刷圖收益",         u8"Snapshot your stash, see what a map earned") \
 	X(tipEditor,         u8"修改或補上 POB 的翻譯",        u8"Fix or fill in POB's translations")     \

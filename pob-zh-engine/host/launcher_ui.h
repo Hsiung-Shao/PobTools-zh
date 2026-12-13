@@ -8,7 +8,7 @@ class AppUpdater;
 enum class LauncherResult {
 	Launch,            // user pressed the launch button; cfg holds the final choices
 	OpenEditor,        // user pressed the translation-editor button; cfg holds current choices
-	// (filter editor / atlas planner / timeless jewel spawn as child processes
+	// (filter editor / timeless jewel spawn as child processes
 	// inside the launcher loop — no result values; the window stays open)
 	ApplyAppUpdate,    // updater staged a new version; caller must swap + relaunch
 	Relaunch,          // "restart now" after the window mode changed: show the launcher again

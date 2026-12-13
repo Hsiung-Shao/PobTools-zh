@@ -9,7 +9,6 @@
 // which is why it is its own flag and no selftest ever calls it.
 #include "warehouse_tool.h"
 
-#include "atlas_cost.h"
 #include "error_log.h"
 #include "http_client.h" // HttpSetTestSource
 #include "warehouse_format.h"
@@ -280,7 +279,7 @@ int RunWarehouseSelfTest(const std::wstring& exeDir)
 		rep.check("T3i null-riddled line still priced",
 		          out.size() == 1 && out[0].first == "unique|Survivor|" &&
 		              out[0].second.chaos == 10.0);
-		// Invitations have no baseType: boss_profit looks them up as currency|<name>.
+		// Invitations have no baseType: they are keyed as currency|<name>.
 		out.clear();
 		ok = NinjaPriceSource::ParseItemOverview(
 		    R"json({"lines":[{"name":"Screaming Invitation","chaosValue":40,"listingCount":9}]})json",
@@ -622,8 +621,8 @@ int RunWarehouseSelfTest(const std::wstring& exeDir)
 			          up.Load(scratch) && up.sessid == fakeToken && up.rememberSessid);
 		}
 
-		// Several panels can be open at once (the standalone tool and the atlas
-		// planner's embed, this process or another), each holding the copy it
+		// Several panels can be open at once (a launcher tab and the standalone
+		// tool, this process or another), each holding the copy it
 		// loaded at its own Init, and a save rewrites the whole file. So a panel
 		// that saves an unrelated setting -- or simply closes -- must not write
 		// its stale session id back over another panel's 清除.
@@ -827,57 +826,12 @@ int RunWarehouseSelfTest(const std::wstring& exeDir)
 		rep.check("T9e non-JSON body yields no text", StashApiErrorText("<html></html>").empty());
 	}
 
-	// atlas map cost
-	{
-		const std::vector<MapCostInput> slots = {
-			{ "S/Abyss", "Abyss Scarab", u8"深淵聖甲蟲", "Art/a", true },
-			{ "S/Abyss", "Abyss Scarab", u8"深淵聖甲蟲", "Art/a", true },
-			{ "S/Rare", "Rare Scarab", u8"稀有聖甲蟲", "Art/r", true },   // low confidence
-			{ "S/None", "Unlisted Scarab", u8"無價聖甲蟲", "Art/n", true }, // no price at all
-			{ "F/Gone", "Gone Fragment", u8"消失碎片", "Art/g", false },   // untradable
-		};
-		auto lookup = [](const std::string& k, NinjaPrice* o) {
-			if (k == "currency|Abyss Scarab") {
-				o->chaos = 12.0;
-				return true;
-			}
-			if (k == "currency|Rare Scarab") {
-				o->chaos = 99.0;
-				o->lowConfidence = true;
-				return true;
-			}
-			return false;
-		};
-		const MapCostSummary c = ComputeMapCost(slots, 50.0, lookup);
-		rep.check("T10 map cost folds repeats, keeps placement order",
-		          c.lines.size() == 4 && c.lines[0].id == "S/Abyss" && c.lines[0].qty == 2);
-		rep.check("T10a priced line total", c.lines.size() == 4 && c.lines[0].priced &&
-		                                        c.lines[0].chaosTotal == 24.0);
-		rep.check("T10b low confidence + missing are unpriced, untradable counted apart",
-		          c.unpricedKinds == 2 && c.untradableKinds == 1);
-		rep.check("T10c manual map price counted", c.mapIncluded && c.totalChaos == 74.0);
-		const MapCostSummary c0 = ComputeMapCost(slots, 0.0, lookup);
-		rep.check("T10d no manual map price -> map left out",
-		          !c0.mapIncluded && c0.totalChaos == 24.0);
-
-		// What the player paid wins over the market (kept for reference), and a
-		// typed price makes even an untradable item count.
-		const std::map<std::string, double> basis = { { "S/Abyss", 10.0 }, { "F/Gone", 3.0 } };
-		const MapCostSummary cb = ComputeMapCost(slots, 0.0, lookup, &basis);
-		rep.check("T10e recorded price overrides the market, market kept for reference",
-		          cb.lines.size() == 4 && cb.lines[0].fromBasis && cb.lines[0].chaosEach == 10.0 &&
-		              cb.lines[0].marketEach == 12.0 && cb.lines[0].chaosTotal == 20.0);
-		rep.check("T10f a typed price makes an untradable item count",
-		          cb.lines.size() == 4 && cb.lines[3].priced && cb.untradableKinds == 0 &&
-		              cb.unpricedKinds == 2 && cb.totalChaos == 23.0);
-	}
-
 	// saved league, read without DPAPI
 	{
 		WarehouseUiState s;
 		s.poe1.league = "Allflame";
 		s.Save(scratch);
-		rep.check("T11 the cost card can read the panel's league",
+		rep.check("T11 can read the panel's league",
 		          WarehouseSavedLeague(scratch) == "Allflame");
 		const char kLegacyLeague[] = R"({"schema":1,"league":"Settlers"})";
 		HANDLE lf = CreateFileW((scratch + L"PobTools\\warehouse_ui.json").c_str(), GENERIC_WRITE,
@@ -1039,37 +993,6 @@ int RunWarehouseSelfTest(const std::wstring& exeDir)
 		          WarehouseHistory::MigrateLegacy(scratch, "poe1") < 0 &&
 		              GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES);
 		DeleteFileW(legacy.c_str());
-	}
-
-	// 收益紀錄: a stretch bound to an atlas project
-	{
-		Snapshot a, b; // T5's pair
-		a.utc = 1000000;
-		b.utc = a.utc + 7200;
-		a.league = b.league = "Mercenaries";
-		b.divineRate = 200.0;
-		a.lines = { { "currency|Chaos Orb", "Chaos Orb", "", 100, 1.0, 100.0, true },
-			        { "currency|Divine Orb", "Divine Orb", "", 10, 200.0, 2000.0, true } };
-		a.totalChaos = 2100.0;
-		b.lines = { { "card|The Doctor", "The Doctor", "", 1, 500.0, 500.0, true },
-			        { "currency|Divine Orb", "Divine Orb", "", 12, 200.0, 2400.0, true } };
-		b.totalChaos = 2900.0;
-		auto zh = [](const std::string& en) {
-			return en == "The Doctor" ? std::string(u8"博士") : en;
-		};
-		const AtlasProfitRecord r = MakeProfitRecord(a, b, zh, 36.456);
-		rep.check("T15 record totals by cause",
-		          r.qtyGain == 900.0 && r.qtyLoss == -100.0 && r.priceMove == 0.0 && r.net == 800.0 &&
-		              r.hours == 2.0 && r.league == "Mercenaries" && r.divineRate == 200.0);
-		rep.check("T15a top gains by count value, display names stored",
-		          r.top.size() == 2 && r.top[0].en == "The Doctor" && r.top[0].zh == u8"博士" &&
-		              r.top[0].chaos == 500.0 && r.top[1].en == "Divine Orb" && r.top[1].dCount == 2);
-		rep.check("T15b cost per map rounded to a cent", r.costPerMap == 36.46);
-		Snapshot sum = a;
-		sum.summary = true;
-		sum.lines.clear();
-		rep.check("T15c a summary cannot be bound", MakeProfitRecord(sum, b, zh, 0.0).empty());
-		rep.check("T15d the end must come after the start", MakeProfitRecord(b, a, zh, 0.0).empty());
 	}
 
 	// stale poe.ninja caches

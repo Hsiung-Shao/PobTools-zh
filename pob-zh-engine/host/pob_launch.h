@@ -17,11 +17,9 @@ namespace PobLaunch {
 // AnyPobRunning.
 enum class InstanceKind {
 	Pob = 0,
-	AtlasPlanner,
 	FilterEditor,
 	TimelessJewel,
 	Warehouse,
-	BossProfit,
 	// The WebView2 "new interface" window (--modern-ui). A tool for update
 	// purposes: the POB it drives is a headless engine child of its own, and
 	// THAT child holds the engine-running marker, not this window.
@@ -107,7 +105,7 @@ unsigned long SpawnPobAndWait(const std::wstring& launchLua);
 bool SpawnPobDetached(const std::wstring& launchLua, const std::wstring& game,
                       unsigned long* outPid = nullptr, const std::wstring& uri = std::wstring());
 
-// Start one of the tool windows (--atlas / --filter-editor / --timeless-jewel /
+// Start one of the tool windows (--filter-editor / --timeless-jewel /
 // --warehouse / --translation-editor) and track it the same way. The child
 // reads pob-zh.ini for game/locale, so callers must SaveLauncherConfig before spawning.
 //

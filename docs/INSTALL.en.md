@@ -65,7 +65,7 @@ D:\PobTools\
 Double-click **`pob-zh.exe`**, pick the game version in the launcher and press
 "Launch". POB opens in Traditional Chinese.
 
-> How to use each feature (translation editor, filter editor, atlas strategy, font and
+> How to use each feature (translation editor, filter editor, font and
 > language switching) is described in **[USAGE.en.md](USAGE.en.md)**.
 
 ---
@@ -87,9 +87,6 @@ PobTools installation folder with the one inside.
 > first install; `PobTools-update-<version>.zip` is what the program's auto-update uses
 > and **contains no translation data** — downloading it by hand gives you a POB with no
 > Chinese; `PobTools-DataV2-<n>.zip` contains only the translation data.
-
-> The atlas (atlas passive tree) can be updated online from the toolbar button inside the
-> program; manual file swapping is normally unnecessary.
 
 ---
 

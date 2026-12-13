@@ -520,19 +520,19 @@ int RunPobLaunchSelfTest(const std::wstring& exeDir)
 	// open tool window must not block updates, since no tool has engine\*.dll loaded.
 	HANDLE t1 = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	HANDLE t2 = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	TrackToolHandleForTest(t1, InstanceKind::AtlasPlanner);
+	TrackToolHandleForTest(t1, InstanceKind::TimelessJewel);
 	TrackToolHandleForTest(t2, InstanceKind::FilterEditor);
 	check("P10 tools do not count as POB", PobRunningCount() == 0,
 	      std::to_string(PobRunningCount()));
 	{
 		std::vector<InstanceInfo> all = RunningInstances();
-		int atlas = 0, filter = 0;
+		int jewel = 0, filter = 0;
 		for (const InstanceInfo& i : all) {
-			if (i.kind == InstanceKind::AtlasPlanner) atlas++;
+			if (i.kind == InstanceKind::TimelessJewel) jewel++;
 			if (i.kind == InstanceKind::FilterEditor) filter++;
 		}
 		check("P11 both tools are listed with their kind",
-		      all.size() == 2 && atlas == 1 && filter == 1,
+		      all.size() == 2 && jewel == 1 && filter == 1,
 		      "listed " + std::to_string(all.size()));
 	}
 	check("P12 a tool alone does not block updates", !AnyPobRunning(exeDir));

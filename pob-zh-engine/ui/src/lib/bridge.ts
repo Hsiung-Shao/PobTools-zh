@@ -460,9 +460,11 @@ export interface NodePower {
 
 /** Build.lua's loadout drop-down (list_loadouts). */
 export interface LoadoutList {
-  entries: { index: number; label: string; labelZh?: string; kind: "header" | "action" | "loadout" }[];
+  entries: { index: number; label: string; labelZh?: string; kind: "header" | "action" | "loadout"; action?: "new" | "manage" | "sync" | "help"; /** its place in POB's Manage Loadouts dialog */ row?: number }[];
   selIndex: number;
   activeLoadout?: number;
+  /** loadout_op: POB refuses the name, a tree already has it; nothing changed. */
+  nameTaken?: boolean;
   rev?: number;
 }
 
@@ -1381,7 +1383,8 @@ export const api = {
   importFromUri: (uri: string) => bridge.call<{ site: string; label: string; code: string; url?: string }>("import_from_uri", { uri }, 120000),
   shareBuild: (site: string) => bridge.call<{ site: string; url: string }>("share_build", { site }, 120000),
   tabUndo: (tab: string, redo = false) => bridge.call<Committed & { canUndo: boolean; canRedo: boolean }>("tab_undo", { tab, redo }, 60000),
-  selectLoadout: (index: number, title?: string) => bridge.call<LoadoutList>("select_loadout", { index, title }, 120000),
+  selectLoadout: (index: number) => bridge.call<LoadoutList>("select_loadout", { index }, 120000),
+  loadoutOp: (p: { op: "new" | "rename" | "copy" | "delete"; row?: number; title?: string }) => bridge.call<LoadoutList>("loadout_op", p, 120000),
   configModSearch: (block: number, query: string, limit = 100) => bridge.call<{ mods: { text: string; textZh?: string; sources: string[] }[]; total: number }>("config_mod_search", { block, query, limit }, 60000),
   configModAdd: (block: number, text: string) => bridge.call<ConfigList>("config_mod_add", { block, text }, 60000),
   setActiveSpec: (index: number) => bridge.call<SpecList>("set_active_spec", { index }, 120000),

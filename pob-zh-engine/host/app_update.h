@@ -33,7 +33,7 @@
 // PobTools\update_state.json is informational only — a corrupt or tampered
 // state file can never cause a downgrade or a silent redownload loop.
 //
-// Same worker/cmdQ/Poll skeleton as AtlasUpdater (atlas_update.h).
+// Same worker/cmdQ/Poll skeleton as DataUpdater (data_updater.h).
 #pragma once
 
 #include <atomic>

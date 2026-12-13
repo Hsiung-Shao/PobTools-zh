@@ -39,7 +39,9 @@ end
 -- the point text leaves POB. Returns the input when there is nothing to say.
 local function tr(s)
 	if type(s) ~= "string" then return s end
-	local zh = PobToolsTranslateDisplay and PobToolsTranslateDisplay(s)
+	-- a sentence around a name ("Anointing X will give you:") is no dictionary key
+	local zh = type(PobToolsNamedLineZh) == "function" and PobToolsNamedLineZh(s)
+		or PobToolsTranslateDisplay and PobToolsTranslateDisplay(s)
 	return zh or s
 end
 
@@ -61,6 +63,12 @@ end
 local function item_tr(it)
 	local zh = type(PobToolsItemNameZh) == "function" and PobToolsItemNameZh(it) or nil
 	return zh or tr(it.name)
+end
+-- A title on its own: the lookup POB's tooltip header uses, which reads a rare name's words one
+-- by one ("Rapture Joy"). tr() alone misses the short ones.
+local function title_tr(it)
+	if not it.title then return nil end
+	return type(PobToolsItemTitle) == "function" and PobToolsItemTitle(it.title) or tr(it.title)
 end
 -- tr() of a label POB composed from gem names ("A, B"): the engine translates
 -- it piece by piece, each piece meeting these id names (PobToolsSetDrawOverride
@@ -978,6 +986,24 @@ function M.tree_assets(p)
 		end
 	end
 	for _, f in ipairs(ddsFailed) do missing[#missing + 1] = f end
+	-- PoE2 from tree 1_0 on: plain webp sheets (tree.spriteCoords: file -> sprite
+	-- name -> pixel rect), which the page loads itself. POB looks a name up here
+	-- last (PassiveTree:GetAssetByName).
+	for fileName, names in pairs(tree.spriteCoords or {}) do
+		local file = "TreeData/" .. v .. "/" .. fileName
+		if not file_exists(file) then
+			missing[#missing + 1] = fileName
+		else
+			local sheetW, sheetH = 0, 0
+			for name, c in pairs(names) do
+				sheetW, sheetH = math.max(sheetW, c.x + c.w), math.max(sheetH, c.y + c.h)
+				if not assets[name] then
+					assets[name] = { file = file, x = c.x, y = c.y, w = c.w, h = c.h, ow = c.w, oh = c.h }
+				end
+			end
+			sheets[file] = { w = sheetW, h = sheetH }
+		end
+	end
 
 	-- Images PassiveTreeView loads by file path rather than through the tree's
 	-- asset table (its constructor, :28-70): the jewel radius rings. Sizes are
@@ -1162,7 +1188,7 @@ function M.get_tree_state()
 					e.name = jewel.name
 					e.title = jewel.title
 					e.baseName = jewel.baseName
-					e.nameZh = jewel.title and (tr(jewel.title) .. ", " .. tr(jewel.baseName or "")) or item_tr(jewel)
+					e.nameZh = jewel.title and (title_tr(jewel) .. ", " .. tr(jewel.baseName or "")) or item_tr(jewel)
 					e.rarity = jewel.rarity
 					if viewer and viewer.GetJewelSocketOverlay then
 						local ok2, ov = pcall(viewer.GetJewelSocketOverlay, viewer, jewel, node.expansionJewel)
@@ -2781,7 +2807,7 @@ local function item_summary(it)
 	-- the two halves, not the join.
 	local nameZh
 	if it.title and it.baseName then
-		nameZh = tr(it.title) .. ", " .. tr(it.baseName)
+		nameZh = title_tr(it) .. ", " .. tr(it.baseName)
 	else
 		nameZh = item_tr(it)
 	end
@@ -2790,7 +2816,7 @@ local function item_summary(it)
 		name = it.name,
 		nameZh = nameZh,
 		title = it.title,
-		titleZh = it.title and tr(it.title) or nil,
+		titleZh = title_tr(it),
 		baseName = it.baseName,
 		baseNameZh = it.baseName and tr(it.baseName) or nil,
 		rarity = it.rarity,
@@ -2922,7 +2948,7 @@ function M.parse_item_text(p)
 	return {
 		reversed = reversed, text = raw, untranslated = untranslated, parsed = it.base ~= nil,
 		rarity = it.rarity, name = it.name, title = it.title, baseName = it.baseName, type = it.type,
-		titleZh = it.title and tr(it.title) or nil, baseNameZh = it.baseName and tr(it.baseName) or nil,
+		titleZh = title_tr(it), baseNameZh = it.baseName and tr(it.baseName) or nil,
 		itemLevel = it.itemLevel, quality = it.quality, corrupted = it.corrupted and true or false,
 		lines = lines,
 	}
@@ -3753,12 +3779,18 @@ end)
 
 -- ---- Loadouts (Build.lua's loadout drop-down) -------------------------------
 
--- The entries POB puts in that list: headers and its own commands are marked
--- so the page can show them the way POB does (SyncLoadouts builds the list).
-local function loadout_kind(label)
+-- The entries POB puts in that list. Its headers and own commands carry a "^7^7" prefix so that no
+-- user-made set can match them; a command's `action` is what it does, whatever this POB calls it:
+-- up to 2.67 / 0.2x the list had "New Loadout" (a name dialog), later versions have "Manage" (a list
+-- dialog with New / Rename / Copy / Delete).
+local LOADOUT_ACTIONS = { ["Sync"] = "sync", ["Help >>"] = "help", ["New Loadout"] = "new", ["Manage"] = "manage" }
+local function loadout_kind(raw, label)
+	if raw:sub(1, 4) ~= "^7^7" then return "loadout" end
 	if label == "Loadouts:" or label == "-----" then return "header" end
-	if label == "Sync" or label == "Help >>" or label == "New Loadout" or label == "Manage Loadouts" then return "action" end
-	return "loadout"
+	return "action", LOADOUT_ACTIONS[label]
+end
+local function loadout_raw(v)
+	return type(v) == "table" and (v.label or v.val or "") or tostring(v)
 end
 
 function M.list_loadouts()
@@ -3767,16 +3799,111 @@ function M.list_loadouts()
 	b:SyncLoadouts()
 	local c = b.controls.buildLoadouts
 	local entries = {}
+	-- the loadouts the Manage dialog lists come first, in its order; the {id}-linked ones follow
+	local managed = b.OpenBuildSetManagePopup and #(b.loadoutsList or {}) or 0
 	for i, v in ipairs(c.list or {}) do
-		local raw = type(v) == "table" and (v.label or v.val or "") or tostring(v)
+		local raw = loadout_raw(v)
 		local label = strip_escapes(raw)
-		entries[i] = { index = i, label = label, labelZh = tr(label), kind = loadout_kind(label) }
+		local kind, action = loadout_kind(raw, label)
+		entries[i] = { index = i, label = label, labelZh = tr(label), kind = kind, action = action,
+			row = kind == "loadout" and i - 1 <= managed and i - 1 or nil }
 	end
 	return { entries = entries, selIndex = c.selIndex or 1, activeLoadout = b.activeLoadout }
 end
 
--- select_loadout{index, title?}: picking an entry. "New Loadout" opens POB's
--- name dialog (PoE1) or its loadout manager (PoE2); a title answers the first.
+local function loadouts_changed(b)
+	b.buildFlag = true
+	frame()
+	local r = M.list_loadouts()
+	r.rev = b.outputRevision
+	r.unsaved = b.unsaved and true or false
+	return r
+end
+
+-- loadout_op{op = "new"|"rename"|"copy"|"delete", row?, title?}: a new loadout on any POB, the rest
+-- only where POB has its Manage Loadouts dialog (row = the entry's `row`). Its buttons are pressed
+-- and the name / confirm dialogs they open answered in place. A name POB's Save refuses because a
+-- tree already has it comes back as nameTaken, with nothing changed.
+function M.loadout_op(p)
+	local b = ensure_build()
+	p = p or {}
+	if not b.SyncLoadouts then error("this POB has no loadouts", 0) end
+	local function name_dialog(fn)
+		local title = type(p.title) == "string" and p.title or ""
+		if not title:match("%S") then error("a name is required for a loadout", 0) end
+		local cap = capture_popup(fn)
+		local c = cap and cap.controls
+		if not (c and c.edit and c.save) then error("POB did not open its loadout name dialog", 0) end
+		c.edit:SetText(title, true)
+		if not c.save.enabled then return false end
+		with_popup(function() c.save.onClick() end)
+		return true
+	end
+	b:SyncLoadouts()
+
+	if not b.OpenBuildSetManagePopup then
+		if p.op ~= "new" then error("this POB cannot " .. tostring(p.op) .. " a loadout", 0) end
+		local c = b.controls.buildLoadouts
+		local at
+		for i, v in ipairs(c.list or {}) do
+			local raw = loadout_raw(v)
+			local _, action = loadout_kind(raw, strip_escapes(raw))
+			if action == "new" then at = i end
+		end
+		if not at then error("this POB has no New Loadout entry", 0) end
+		name_dialog(function() c.selFunc(at, c.list[at]) end)
+		return loadouts_changed(b)
+	end
+
+	local cap = capture_popup(function() b:OpenBuildSetManagePopup() end)
+	local ctl
+	for _, c in pairs(cap and cap.controls or {}) do
+		if type(c) == "table" and type(c.controls) == "table" and c.controls.new and c.controls.rename then ctl = c end
+	end
+	if not ctl then error("POB did not open its loadout manager", 0) end
+	if p.op == "new" then
+		if not name_dialog(function() ctl.controls.new.onClick() end) then
+			local r = M.list_loadouts()
+			r.nameTaken = true
+			return r
+		end
+		return loadouts_changed(b)
+	end
+
+	local row = tonumber(p.row)
+	local spec = row and ctl.list[row]
+	if not spec then error("no loadout " .. tostring(p.row), 0) end
+	-- POB finds the sets by name, first match wins: a second tree of that name, or a tree from an
+	-- older version (listed as "[3.x] name"), would have it change other sets than the row shows
+	local found = b:GetLoadoutByName(spec.title or "Default")
+	if not (found and b.treeTab.specList[found.specId or 0] == spec) then
+		error("POB cannot tell this loadout from another of the same name or an older tree version; rename its tree first", 0)
+	end
+	ctl.selIndex, ctl.selValue = row, spec
+	if p.op == "rename" or p.op == "copy" then
+		if not name_dialog(function() ctl.controls[p.op].onClick() end) then
+			local r = M.list_loadouts()
+			r.nameTaken = true
+			return r
+		end
+	elseif p.op == "delete" then
+		if #ctl.list <= 1 then error("cannot delete the only loadout", 0) end
+		local btn = popup_button(capture_popup(function() ctl.controls.delete.onClick() end), "Delete")
+		if not btn then error("POB did not ask to confirm the delete", 0) end
+		with_popup(function() btn.onClick() end)
+		-- DeleteLoadout switches trees only when the index changes; deleting the active first one
+		-- leaves the index as it was and the removed tree still in b.spec
+		local tab = b.treeTab
+		if b.spec ~= tab.specList[tab.activeSpec] then tab:SetActiveSpec(tab.activeSpec) end
+	else
+		error("unknown op " .. tostring(p.op), 0)
+	end
+	return loadouts_changed(b)
+end
+
+-- select_loadout{index, title?}: picking an entry. The New Loadout / Manage entries open a dialog:
+-- with a title they add a loadout of that name, without one they are refused (loadout_op is the
+-- way to the rest of the Manage dialog).
 function M.select_loadout(p)
 	local b = ensure_build()
 	if not b.SyncLoadouts then error("this POB has no loadouts", 0) end
@@ -3784,23 +3911,13 @@ function M.select_loadout(p)
 	local i = tonumber(p and p.index)
 	local v = i and (c.list or {})[i]
 	if not v then error("no loadout entry " .. tostring(p and p.index), 0) end
-	local cap = capture_popup(function() c.selFunc(i, v) end)
-	local cc = cap and cap.controls
-	if cc and cc.edit and cc.save then
-		local title = type(p.title) == "string" and p.title or ""
-		if not title:match("%S") then error("a name is required for a new loadout", 0) end
-		cc.edit:SetText(title, true)
-		with_popup(function() cc.save.onClick() end)
-	elseif cap then
-		-- PoE2's loadout manager is a list control, not something to answer here
-		popup_discard(cap)
-	end
-	b.buildFlag = true
-	frame()
-	local r = M.list_loadouts()
-	r.rev = b.outputRevision
-	r.unsaved = b.unsaved and true or false
-	return r
+	local raw = loadout_raw(v)
+	local label = strip_escapes(raw)
+	local kind, action = loadout_kind(raw, label)
+	if action == "new" or action == "manage" then return M.loadout_op({ op = "new", title = p.title }) end
+	capture_popup(function() c.selFunc(i, v) end)
+	if kind == "action" and not action then error("the new interface does not know POB's \"" .. label .. "\" entry", 0) end
+	return loadouts_changed(b)
 end
 
 probe("Build loadouts (SyncLoadouts + buildLoadouts drop-down)", function()
@@ -6246,7 +6363,7 @@ local function group_summary(g, i, b)
 		slot = g.slot,
 		slotEnabled = g.slotEnabled ~= false,
 		source = g.source and true or false,
-		sourceName = g.sourceItem and g.sourceItem.name or (g.sourceNode and g.sourceNode.dn) or nil,
+		sourceName = g.sourceItem and item_tr(g.sourceItem) or (g.sourceNode and tr(g.sourceNode.dn)) or nil,
 		mainActiveSkill = g.mainActiveSkill or 1,
 		isMain = (b.mainSocketGroup == i),
 		gems = gems,

@@ -8,11 +8,9 @@
 // bar, inside a window that is NOT the whole viewport, with another tab present.
 #include "panel_selftest.h"
 
-#include "atlas_planner.h"
 #include "filter_editor.h"
 #include "launcher_editor.h"
 #include "warehouse_tool.h"
-#include "boss_profit_tool.h"
 #include "timeless_jewel_ui.h"
 #include "tool_panel.h"
 #include "ui_theme.h"
@@ -144,9 +142,7 @@ int RunPanelSelfTest(const std::wstring& exeDir)
 				{ "filter", &CreateFilterEditorPanel },
 				{ "trans",  &CreateTranslationEditorPanel },
 				{ "tj",     &CreateTimelessJewelPanel },
-				{ "atlas",  &CreateAtlasPlannerPanel },
 				{ "warehouse", &CreateWarehousePanel },
-				{ "bossprofit", &CreateBossProfitPanel },
 			};
 			for (const Entry& ent : kPanels) {
 			std::unique_ptr<IToolPanel> panel(ent.make());
@@ -230,8 +226,8 @@ int RunPanelSelfTest(const std::wstring& exeDir)
 			// The loop could have skipped the tab entirely (unselected tab bodies are
 			// not drawn), leaving the checks below comparing empty snapshots.
 			rep.check(std::string("P2 the panel's body was actually drawn") + tag, everDrew);
-			// Measured: the atlas planner's missing-data branch draws 444 vertices, its
-			// real body 40,218; the other three 1,694 / 3,512 / 99,508. 1000 separates
+			// Measured: a missing-data branch draws about 444 vertices, real bodies
+			// 1,694 / 3,512 / 99,508. 1000 separates
 			// "drew almost nothing" from "drew a panel".
 			rep.check(std::string("P2b ...and it was the real body, not a missing-data notice") + tag,
 			          peakVtx >= 1000, std::to_string(peakVtx) + " vertices");

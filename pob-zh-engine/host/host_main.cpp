@@ -45,19 +45,9 @@
 #include "window_manager.h"
 #include "window_dock.h"
 #include "filter_editor.h"
-#include "atlas_planner.h"
-#include "atlas_tree_data.h"
-#include "atlas_import.h"
-#include "atlas_stat_agg.h"
-#include "atlas_optimize.h"
-#include "atlas_update.h"
 #include "data_update_selftest.h" // --atlas-update-selftest / --pt-update-selftest
-#include "atlas_diff.h"
-#include "atlas_mechanics.h"
-#include "atlas_version_index.h"
 #include "filter_selftest.h"
 #include "warehouse_tool.h"
-#include "boss_profit_tool.h"
 #include "timeless_jewel.h"
 #include "timeless_jewel_abyss.h"
 #include "timeless_jewel_ui.h"
@@ -466,74 +456,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		                            (float)_wtof(arg3.c_str()), (float)_wtof(arg4.c_str()));
 	}
 
-	// Headless atlas-planner logic check (no window; report file + exit code).
-	if (arg1 == L"--atlas-selftest") {
-		return RunAtlasSelfTest(dir);
-	}
-
-	// Headless stat-aggregation check (synthetic cases; console report).
-	if (arg1 == L"--atlas-agg-selftest") {
-		return RunAtlasAggSelfTest(dir);
-	}
-
-	// Headless minimum-point solver check (brute-force comparison + timings).
-	if (arg1 == L"--atlas-opt-selftest") {
-		return RunAtlasOptSelfTest(dir);
-	}
-
-	// Headless cross-season diff logic check (synthetic old/new trees).
-	if (arg1 == L"--atlas-diff-selftest") {
-		return RunAtlasDiffSelfTest(dir);
-	}
-
-	// Headless version-registry logic check (semver / prune / rolling retention).
-	if (arg1 == L"--atlas-index-selftest") {
-		return RunAtlasVersionIndexSelfTest(dir);
-	}
-
-	// Offline checks of the two data updaters (sandbox exeDir + fake network; never the real Data\).
-	if (arg1 == L"--atlas-update-selftest") {
-		return RunAtlasUpdateSelfTest(dir);
-	}
+	// Offline checks of the passive-tree updater (sandbox exeDir + fake network; never the real Data\).
 	if (arg1 == L"--pt-update-selftest") {
 		return RunPassiveUpdateSelfTest(dir);
 	}
 
-	// Headless cross-season diff report: --atlas-diff <oldVer> <newVer>.
-	if (arg1 == L"--atlas-diff") {
-		return RunAtlasDiffCli(arg2, arg3, dir);
-	}
-
-	// Maintainer tool: build a season's mechanic map (same classifier as the in-app updater, so shipped
-	// files cannot drift): --atlas-mechanics-build <data.json> <tag> [destDir]
-	if (arg1 == L"--atlas-mechanics-build") {
-		std::string tag(arg3.begin(), arg3.end());
-		return RunAtlasMechanicBuild(arg2, tag, arg4);
-	}
-
-	// Headless mechanic-catalogue check (compiled table + installed season files).
-	if (arg1 == L"--atlas-mechanics-selftest") {
-		std::string rep;
-		int fails = RunAtlasMechanicSelfTest(dir, rep);
-		rep += fails == 0 ? "\nRESULT PASS\n" : "\nRESULT FAIL\n";
-		if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-			FILE* f = nullptr;
-			freopen_s(&f, "CONOUT$", "w", stdout);
-		}
-		printf("%s", rep.c_str());
-		HANDLE h = CreateFileW((dir + L"atlas_mechanics_selftest.txt").c_str(), GENERIC_WRITE, 0,
-		                       nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (h != INVALID_HANDLE_VALUE) {
-			DWORD w = 0;
-			WriteFile(h, rep.data(), (DWORD)rep.size(), &w, nullptr);
-			CloseHandle(h);
-		}
-		return fails == 0 ? 0 : 1;
-	}
-
-	if (arg1 == L"--boss-profit-selftest") {
-		return RunBossProfitSelftest(dir);
-	}
 	// Headless warehouse (stash revenue) data-layer check: fixtures only, no
 	// network, never the real PobTools\ directory.
 	if (arg1 == L"--warehouse-selftest") {
@@ -678,27 +605,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		return RunLauncherStringsExport(dir, arg2.empty() ? L"zh-rTW" : arg2);
 	}
 
-	// Headless new-season atlas data import: --atlas-import <path to data.json>.
-	if (arg1 == L"--atlas-import") {
-		return RunAtlasImportCli(arg2, dir);
-	}
-
-	// Headless auto update: check GitHub tags, download, import, zh mapping.
-	if (arg1 == L"--atlas-update") {
-		return RunAtlasUpdateCli(dir);
-	}
-
-	// Offline zh-mapping rebuild: --atlas-zh <data.json> <TC Atlas.json> [<EN Atlas.json>].
-	if (arg1 == L"--atlas-zh") {
-		return RunAtlasZhCli(arg2, arg3, arg4, dir);
-	}
-
-	// Open the atlas planner directly (shortcut-friendly; also used by the
-	// launcher to run tools as child processes so its own window stays open).
-	if (arg1 == L"--atlas") {
-		ShowAtlasPlanner(dir, LoadLauncherConfig(dir + L"pob-zh.ini").locale);
-		return 0;
-	}
 	// Open the translation editor directly (shortcut-friendly); the launcher still opens it IN-PROCESS
 	// so its own labels reload on return. Optional arg2 picks the dictionary set ("poe1" / "poe2" / "launcher").
 	if (arg1 == L"--translation-editor") {
@@ -785,11 +691,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 	}
 	if (arg1 == L"--timeless-jewel") {
 		ShowTimelessJewel(dir, LoadLauncherConfig(dir + L"pob-zh.ini").locale);
-		return 0;
-	}
-	if (arg1 == L"--boss-profit") {
-		LauncherConfig c = LoadLauncherConfig(dir + L"pob-zh.ini");
-		ShowBossProfitTool(dir, c.game, c.locale);
 		return 0;
 	}
 	// 倉庫收益統計（測試性質：POESESSID 通道，見 warehouse_provider.h）
@@ -1015,7 +916,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 			// The window mode is fixed at creation, so "restart now" = fresh ShowLauncher in this process
 			// (which keeps the record of the POB windows it started).
 			if (res == LauncherResult::Relaunch) continue;
-			// filter editor / atlas planner / timeless jewel are spawned as
+			// filter editor / timeless jewel are spawned as
 			// child processes from inside the launcher loop (window stays open)
 			if (res != LauncherResult::Launch) {
 				return 0;

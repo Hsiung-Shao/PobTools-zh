@@ -1,5 +1,5 @@
 // Timeless Jewel calculator window: a Vilsol-style search form in
-// Traditional Chinese. Standalone GLFW+ImGui window, like the atlas planner.
+// Traditional Chinese. Standalone GLFW+ImGui window.
 #pragma once
 
 #include <string>
@@ -67,7 +67,7 @@ std::string TradeSearchUrl(int realmIdx, const std::string& league, int platform
 int RunTradeRealmCheck(const std::wstring& exeDir);
 
 // Trade-export choices, remembered across sessions in PobTools/tj_ui.json
-// (same tiny-state pattern as AtlasUiState).
+// (same tiny-state pattern as the other tools).
 struct TjUiState {
 	int realm = 0;
 	int platform = 0;

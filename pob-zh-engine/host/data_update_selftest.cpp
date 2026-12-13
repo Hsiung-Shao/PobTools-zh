@@ -1,5 +1,4 @@
 #include "data_update_selftest.h"
-#include "atlas_update.h"
 #include "passive_tree_update.h"
 #include "passive_import.h"
 #include "http_client.h"
@@ -28,14 +27,6 @@
 #include <vector>
 
 using nlohmann::ordered_json;
-
-// Both updaters share one phase order, so one test body can drive either through IUpd.
-static_assert((int)AtlasUpdatePhase::Error == (int)PassiveUpdatePhase::Error &&
-              (int)AtlasUpdatePhase::Done == (int)PassiveUpdatePhase::Done &&
-              (int)AtlasUpdatePhase::UpdateAvailable == (int)PassiveUpdatePhase::UpdateAvailable &&
-              (int)AtlasUpdatePhase::UpToDate == (int)PassiveUpdatePhase::UpToDate &&
-              (int)AtlasUpdatePhase::Checking == (int)PassiveUpdatePhase::Checking,
-              "phase enums diverged: update IUpd mapping");
 
 namespace {
 
@@ -135,7 +126,6 @@ struct FakeNet {
 	int unexpected = 0;             // requests outside the known set
 
 	std::string tagsPath, rawPrefix; // the exact request shapes the updater is expected to use
-	std::string headPath;            // atlas only: default-branch head (fake answers "unreachable" = tag only)
 	std::string tagsBody;
 	bool tagsFail = false;
 	std::string repoeVer = "r1";
@@ -143,7 +133,6 @@ struct FakeNet {
 	bool dataFail = false, dataHang = false;
 	std::map<std::string, std::string> assets; // base name -> bytes
 	std::set<std::string> assetFail;
-	std::string tcAtlas;
 	std::atomic<bool> hanging{ false };
 
 	std::vector<std::string> allCalls() { std::lock_guard<std::mutex> lk(mx); return calls; }
@@ -169,15 +158,12 @@ struct FakeNet {
 		};
 
 		if (h == "api.github.com") {
-			if (!headPath.empty() && p == headPath) return no("fake: head unreachable", false);
 			if (p != tagsPath) return no("unexpected api path", true);
 			if (tagsFail) return no("fake: tags unreachable", false);
 			return ok(tagsBody);
 		}
 		if (h == "repoe-fork.github.io") {
 			if (p == "/version.txt") return ok(repoeVer + "\n");
-			if (p == "/Traditional%20Chinese/passive_skill_trees/Atlas.json") return ok(tcAtlas);
-			if (p == "/passive_skill_trees/Atlas.json") return no("fake: no en atlas", false); // number-matching fallback
 			return no("unexpected repoe path", true);
 		}
 		if (h == "raw.githubusercontent.com") {
@@ -254,32 +240,6 @@ std::string sprite(const char* zoom, const std::string& file, int dim, const std
 	       std::to_string(dim) + ",\"h\":" + std::to_string(dim) + ",\"coords\":" + coords + "}}";
 }
 
-// Smallest atlastree-export that ImportAtlasTreeData accepts: a start node + one normal node, 4 sheets
-// (startNode/normalActive share sheetA), plus a category with no 0.5 level that must never be downloaded.
-std::string atlas_data_good()
-{
-	const std::string frame = coords_obj({ "PSSkillFrame", "PSSkillFrameHighlighted", "PSSkillFrameActive",
-		"NotableFrameUnallocated", "NotableFrameCanAllocate", "NotableFrameAllocated",
-		"KeystoneFrameUnallocated", "KeystoneFrameCanAllocate", "KeystoneFrameAllocated",
-		"WormholeFrameUnallocated", "WormholeFrameCanAllocate", "WormholeFrameAllocated" }, 8);
-	return std::string(R"({"tree":"T329","min_x":-100,"min_y":-100,"max_x":100,"max_y":100,)") +
-	       R"("points":{"totalPoints":123},)" +
-	       R"("constants":{"orbitRadii":[0,82],"skillsPerOrbit":[1,6]},)" +
-	       R"("groups":{"1":{"x":0,"y":0}},)" +
-	       R"("nodes":{"root":{"out":["1"]},)" +
-	       R"("1":{"skill":1,"name":"Start","group":1,"orbit":0,"orbitIndex":0,"out":["2"]},)" +
-	       R"("2":{"skill":2,"name":"Node Two","group":1,"orbit":1,"orbitIndex":0,"icon":"ic","in":["1"],"stats":["+1 to test"]}},)" +
-	       "\"sprites\":{" +
-	       "\"startNode\":" + sprite("0.5", "sheetA.png", 64, coords_obj({ "AtlasPassiveSkillScreenStart" }, 16)) + "," +
-	       "\"normalActive\":" + sprite("0.5", "sheetA.png", 64, coords_obj({ "ic" }, 16)) + "," +
-	       "\"normalInactive\":" + sprite("0.5", "sheetB.png", 64, coords_obj({ "ic" }, 16)) + "," +
-	       "\"frame\":" + sprite("0.5", "sheetF.png", 64, frame) + "," +
-	       "\"atlasBackground\":" + sprite("0.5", "bg.png", 1024, coords_obj({ "AtlasPassiveBackground" }, 512)) + "," +
-	       "\"unusedCat\":" + sprite("1", "unused.png", 8, "{}") + "}}";
-}
-
-const char* kAtlasTc = R"({"passives":{"1":{"name":"起點","stat_text":[]},"2":{"name":"測試節點","stat_text":["測試 +1"]}}})";
-
 // Smallest skilltree-export ImportPassiveTreeData accepts: two connected normal nodes, 4 used sheets, plus a
 // category outside the updater's used list that must never be downloaded.
 std::string pt_data_good()
@@ -351,20 +311,6 @@ struct IUpd {
 	virtual void ack() = 0;
 };
 
-struct AtlasDrv : IUpd {
-	AtlasUpdater u;
-	void init(const std::wstring& d) override { u.Init(d); }
-	void shutdown() override { u.Shutdown(); }
-	void check(bool f) override { u.RequestCheck(f); }
-	void update() override { u.StartUpdate(); }
-	View poll() override
-	{
-		auto s = u.Poll();
-		return { (Ph)(int)s.phase, s.latestTag, s.message, s.reloadPending };
-	}
-	void ack() override { u.AckReload(); }
-};
-
 struct PtDrv : IUpd {
 	PassiveTreeUpdater u;
 	void init(const std::wstring& d) override { u.Init(d); }
@@ -379,12 +325,11 @@ struct PtDrv : IUpd {
 	void ack() override { u.AckReload(); }
 };
 
-// ---- flavors: everything that differs between the atlas and the passive-tree updater ---------------------------
+// ---- what the tests expect of the passive-tree updater ----------------------------------------------------------
 
 struct Flavor {
 	const char* name;
-	int baseId;     // first test number (4 for atlas, 10 for passive tree)
-	bool atlas;
+	int baseId;     // first test number
 	std::string curTag, newTag, curLatest, newLatest; // curTag/newTag = GitHub tags; *Latest = Status::latest form
 	std::string newSha;
 	std::string ref() const { return newSha.empty() ? newTag : newSha; } // download/cache key
@@ -398,49 +343,17 @@ struct Flavor {
 	void (*seed)(const std::wstring& dir);
 };
 
-void seed_atlas(const std::wstring& d)
-{
-	put(d + L"Data\\atlas_versions\\3.28.0\\atlas_tree_poe1.json", "OLD-ATLAS-TREE-3.28");
-	put(d + L"Data\\atlas_versions\\3.28.0\\atlas_tree_zh.json", "OLD-ATLAS-ZH-3.28");
-	put(d + L"Data\\atlas_versions\\3.28.0\\atlas\\old.png", "OLD-PNG");
-	put(d + L"Data\\atlas_index.json",
-	    R"({"format":"pobtools-atlas-index","active":"3.28.0","compareBase":"","versions":[{"tag":"3.28.0","sha":"oldsha","repoe":"r1"}],"lastCheckUtc":0})");
-	put(d + L"Data\\atlas_version.json", R"({"tag":"3.28.0","sha":"oldsha","repoe":"r1","lastCheckUtc":0})");
-}
-
 void seed_pt(const std::wstring& d)
 {
 	put(d + L"Data\\passive_tree_poe1.json", R"({"version":"3_28/9n","treeVersion":"3_28","marker":"OLD-PT"})");
 	put(d + L"Data\\passive_update.json", R"({"lastCheckUtc":0})");
 }
 
-const Flavor& atlas_flavor()
-{
-	static Flavor f = [] {
-		Flavor x;
-		x.name = u8"輿圖"; x.baseId = 4; x.atlas = true;
-		x.curTag = "3.28.0"; x.newTag = "3.29.0"; x.curLatest = x.curTag; x.newLatest = x.newTag;
-		x.newSha = "newsha";
-		x.tagsPath = "/repos/grindinggear/atlastree-export/tags?per_page=100";
-		x.rawPrefix = "/grindinggear/atlastree-export/";
-		x.dataGood = atlas_data_good();
-		x.treeFile = L"Data\\atlas_versions\\3.28.0\\atlas_tree_poe1.json";
-		x.guard = { L"Data\\atlas_versions\\3.28.0\\atlas_tree_poe1.json", L"Data\\atlas_versions\\3.28.0\\atlas_tree_zh.json",
-		            L"Data\\atlas_versions\\3.28.0\\atlas\\old.png", L"Data\\atlas_index.json", L"Data\\atlas_version.json" };
-		x.absent = { L"Data\\atlas_versions\\3.29.0\\atlas_tree_poe1.json", L"Data\\atlas_versions\\3.29.0\\atlas_tree_zh.json" };
-		x.neededAssets = { "bg.png", "sheetA.png", "sheetB.png", "sheetF.png" };
-		x.breakKey = "nodes";
-		x.seed = seed_atlas;
-		return x;
-	}();
-	return f;
-}
-
 const Flavor& pt_flavor()
 {
 	static Flavor f = [] {
 		Flavor x;
-		x.name = u8"天賦樹"; x.baseId = 10; x.atlas = false;
+		x.name = u8"天賦樹"; x.baseId = 10;
 		x.curTag = "3.28.0"; x.newTag = "3.29.0"; x.curLatest = "3_28"; x.newLatest = "3_29";
 		x.newSha = "";
 		x.tagsPath = "/repos/grindinggear/skilltree-export/tags?per_page=100";
@@ -483,7 +396,6 @@ struct Ctx {
 			put(pob + L"TreeData\\" + widen(o.pobVer) + L"\\a-3.png", "POB-A3-SHEET");
 		}
 		net.tagsPath = fl.tagsPath;
-		if (fl.atlas) net.headPath = "/repos/grindinggear/atlastree-export/commits?per_page=1";
 		net.rawPrefix = fl.rawPrefix;
 		net.tagsBody = o.newer
 			? R"([{"name":"3.30.0-ruthless","commit":{"sha":"ruthsha"}},{"name":"3.29.0","commit":{"sha":"newsha"}},{"name":"3.28.0","commit":{"sha":"oldsha"}}])"
@@ -493,12 +405,11 @@ struct Ctx {
 		net.repoeVer = o.newer ? "r2" : "r1";
 		net.dataBody = fl.dataGood;
 		net.dataHang = o.hang;
-		net.tcAtlas = kAtlasTc;
 		for (const std::string& a : fl.neededAssets) net.assets[a] = "ASSET:" + a;
 		PobLog::SetDirForTest(dir + L"PobTools\\logs\\");
 		HttpSetTestSource([this](const std::wstring& h, const std::wstring& p, std::vector<unsigned char>& out,
 		                         std::string* err, const std::atomic<bool>* c) { return net.handle(h, p, out, err, c); });
-		if (fl.atlas) u.reset(new AtlasDrv); else u.reset(new PtDrv);
+		u.reset(new PtDrv);
 		u->init(dir);
 	}
 	~Ctx()
@@ -593,35 +504,6 @@ ordered_json parse_file(const std::wstring& p)
 
 // ---- T4 / T10: newer tag -> UpdateAvailable -> update -> Done ----------------------------------------------------
 
-void verify_atlas_installed(Ctx& c, Rep& R)
-{
-	const std::wstring& d = c.dir;
-	ordered_json rec = parse_file(d + L"Data\\atlas_version.json");
-	R.chk(0, rec.is_object() && rec.value("tag", "") == "3.29.0" && rec.value("sha", "") == "newsha" &&
-	             rec.value("repoe", "") == "r2" && rec.value("lastCheckUtc", 0ll) > 0,
-	      u8"版本紀錄 atlas_version.json 變成新版（tag/sha/repoe/檢查時間）", slurp(d + L"Data\\atlas_version.json"));
-
-	ordered_json idx = parse_file(d + L"Data\\atlas_index.json");
-	bool hasOld = false, hasNew = false;
-	if (idx.is_object() && idx.contains("versions") && idx["versions"].is_array())
-		for (const auto& v : idx["versions"]) {
-			if (v.value("tag", "") == "3.28.0") hasOld = true;
-			if (v.value("tag", "") == "3.29.0") hasNew = true;
-		}
-	R.chk(0, idx.is_object() && idx.value("active", "") == "3.29.0" && hasOld && hasNew,
-	      u8"atlas_index.json 啟用新賽季並保留上一季", slurp(d + L"Data\\atlas_index.json"));
-
-	const std::wstring nd = d + L"Data\\atlas_versions\\3.29.0\\";
-	R.chk(0, contains(slurp(nd + L"atlas_tree_poe1.json"), "\"T329/2n/123p\""),
-	      u8"新賽季樹檔是新版內容（version 字串來自新 data.json）");
-	R.chk(0, contains(slurp(nd + L"atlas_tree_zh.json"), u8"測試節點"), u8"新賽季繁中對照 atlas_tree_zh.json 已產生");
-	bool sheetsOk = true;
-	for (const std::string& a : c.fl.neededAssets)
-		if (slurp(nd + L"atlas\\" + widen(a)) != "ASSET:" + a) sheetsOk = false;
-	R.chk(0, sheetsOk, u8"4 張圖集都複製進新賽季 atlas\\（內容與下載相同）");
-	R.chk(0, !dir_exists(d + L"PobTools\\cache\\atlas_update\\" + widen(c.fl.ref()) + L"\\assets"), u8"成功後清掉下載快取");
-}
-
 void verify_pt_installed(Ctx& c, Rep& R)
 {
 	const std::wstring& d = c.dir;
@@ -648,21 +530,13 @@ void test_update(Rep& R)
 	      u8"強制檢查發現較新版本（並略過 -ruthless 變體 tag）→ UpdateAvailable", vdesc(v));
 	if (!ok || v.phase != Ph::UpdateAvailable) return;
 
-	std::vector<std::pair<std::wstring, Snap>> before = c.snap_guard();
 	c.u->update();
 	View d = c.wait_update(&ok);
 	R.chk(0, ok && d.phase == Ph::Done, u8"StartUpdate 後 30 秒內到 Done", vdesc(d));
 	R.chk(0, d.reload, u8"Done 時 reloadPending 為真");
 	if (!ok || d.phase != Ph::Done) return;
 
-	if (fl.atlas) {
-		verify_atlas_installed(c, R);
-		// the previous season must survive side by side (compare view)
-		std::string chg = c.changed_since(std::vector<std::pair<std::wstring, Snap>>(before.begin(), before.begin() + 3));
-		R.chk(0, chg.empty(), u8"上一季資料夾（樹檔/繁中/圖集）原封不動", chg);
-	} else {
-		verify_pt_installed(c, R);
-	}
+	verify_pt_installed(c, R);
 
 	std::vector<std::string> calls = c.net.allCalls();
 	R.chk(0, data_calls(calls) == 1 && has_call(calls, "raw.githubusercontent.com" + fl.rawPrefix + fl.ref() + "/data.json"),
@@ -690,11 +564,6 @@ void test_uptodate(Rep& R)
 	R.chk(1, data_calls(calls) == 0 && asset_calls(calls).empty(), u8"沒有下載 data.json 或圖集");
 	Snap after = snap(c.dir + fl.treeFile);
 	R.chk(1, after == before, u8"既有樹檔內容與修改時間不變");
-	if (fl.atlas) {
-		ordered_json idx = parse_file(c.dir + L"Data\\atlas_index.json");
-		R.chk(1, idx.is_object() && idx.value("active", "") == "3.28.0" && !dir_exists(c.dir + L"Data\\atlas_versions\\3.29.0"),
-		      u8"沒有建出新賽季資料夾、index 仍啟用舊季");
-	}
 }
 
 // ---- T6 / T12 and T7 / T13: update fails -> Error, nothing changed ---------------------------------------------
@@ -822,7 +691,7 @@ void test_cache_write(Rep& R)
 	Opt o;
 	Ctx c(fl, o);
 	const std::string one = *fl.neededAssets.begin();
-	put(c.dir + L"PobTools\\cache\\" + (fl.atlas ? L"atlas_update" : L"pt_update") + L"\\" + widen(fl.ref()) +
+	put(c.dir + L"PobTools\\cache\\" + L"pt_update" + L"\\" + widen(fl.ref()) +
 	    L"\\assets\\" + widen(one) + L".part", "HALF");
 	bool ok = false;
 	View v = c.check(true, &ok);
@@ -948,15 +817,13 @@ int run(const std::wstring& exeDir, const Flavor& fl, const wchar_t* reportName)
 	test_throttle(R);
 	test_shutdown(R);
 	test_cache_write(R);
-	if (!fl.atlas) test_pt_tree_write(R);
-	if (!fl.atlas) test_pob_local(R);
-	if (!fl.atlas) test_pt_ascendancy(R);
-	if (fl.atlas) rep.note(u8"輿圖更新器不讀本機 POB，無對應補充項");
+	test_pt_tree_write(R);
+	test_pob_local(R);
+	test_pt_ascendancy(R);
 	return rep.finish(exeDir + reportName);
 }
 
 } // namespace
 
-int RunAtlasUpdateSelfTest(const std::wstring& exeDir) { return run(exeDir, atlas_flavor(), L"atlas_update_selftest.txt"); }
 
 int RunPassiveUpdateSelfTest(const std::wstring& exeDir) { return run(exeDir, pt_flavor(), L"pt_update_selftest.txt"); }

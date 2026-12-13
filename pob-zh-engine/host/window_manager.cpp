@@ -101,7 +101,7 @@ std::wstring ShortenWindowTitle(const std::wstring& caption, const std::wstring&
 		s.clear();   // no build loaded yet
 	} else {
 		// Not POB, so the caption says nothing the tab does not: only POB's caption (build name, changing as the user
-		// works) is worth following; a tool's is fixed ("PobTools — 輿圖策略") and would add a redundant prefix.
+		// works) is worth following; a tool's is fixed ("PobTools — 過濾器編輯器") and would add a redundant prefix.
 		return std::wstring();
 	}
 
@@ -265,9 +265,9 @@ int RunWindowLayoutSelfTest(const std::wstring& exeDir)
 		check("T4 a build called 'Path of Building' survives",
 		      ShortenWindowTitle(L"Path of Building - Path of Building", fb) ==
 		          L"Path of Building");
-		// A caption that is not POB's says nothing the tab does not ("PobTools — 輿圖策略" vs "輿圖策略"), so it is not taken as-is.
+		// A caption that is not POB's says nothing the tab does not ("PobTools — 過濾器編輯器" vs "過濾器編輯器"), so it is not taken as-is.
 		check("T5 a caption that is not POB's leaves the tab alone",
-		      ShortenWindowTitle(L"PobTools — 輿圖策略", fb).empty());
+		      ShortenWindowTitle(L"PobTools — 過濾器編輯器", fb).empty());
 		check("T5b ... including anything else that is not POB",
 		      ShortenWindowTitle(L"Some Other Window", fb).empty());
 		{

@@ -37,7 +37,7 @@ static const char* kUsedCats[] = {
 };
 static const char* kZoom = "0.3835";
 
-// small helpers (same conventions as atlas_update.cpp)
+// small helpers
 
 // "3.28.0" -> {3,28,0}; rejects suffixed variants ("3.25.0-ruthless")
 static bool parse_semver(const std::string& s, std::tuple<int, int, int>* out)
@@ -187,7 +187,7 @@ bool PassiveTreeUpdater::doCheck(std::string* err)
 	std::pair<int, int> newest = std::max(localBest, remoteBest);
 	if (newest <= current || newest == std::make_pair(0, 0)) {
 		// GitHub unreachable and nothing newer locally: not a completed check, so it
-		// must not start the daily throttle (same rule as AtlasUpdater).
+		// must not start the daily throttle.
 		if (!remoteOk) {
 			if (err) *err = tagsErr.empty() ? u8"GitHub 回應中找不到正式版 tag" : tagsErr;
 			return false;

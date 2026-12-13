@@ -55,7 +55,7 @@ std::string WarehouseSavedLeague(const std::wstring& exeDir);
 int WarehouseNormalizeAutoMinutes(int minutes);
 
 // request guard: PobTools\warehouse_guard.json
-// GGG's rate limit is one pool per ACCOUNT (standalone tool, atlas planner embed, site, trade tools),
+// GGG's rate limit is one pool per ACCOUNT (standalone tool, launcher tab, site, trade tools),
 // so the politeness rules live in one shared file rather than in any panel:
 //   * a snapshot starts at most once per kWarehouseSnapshotCooldownS, manual
 //     or automatic, whichever panel starts it;

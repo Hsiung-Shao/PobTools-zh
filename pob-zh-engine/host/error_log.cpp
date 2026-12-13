@@ -14,12 +14,11 @@
 //   search       a search box's patch failed, or a query could not be built
 //   app-update   program update: check, download, verify, extract, apply
 //   data-update  translation-pack line of the same updater
-//   atlas        atlas season data download/import
 //   tree         passive tree data download/import
 //   sig          release signature verification
 //   pob          launching POB or a tool window
 //   i18n         dictionary load, font load, glyph atlas degradation
-//   save         writing user data (bookmarks, atlas plans, dictionaries)
+//   save         writing user data (bookmarks, dictionaries)
 //   config       pob-zh.ini read/write
 //   panel        a tool panel refused to initialise
 //   data         a shipped Data\*.json is missing or will not parse

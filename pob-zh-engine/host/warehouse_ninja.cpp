@@ -27,7 +27,6 @@ const TypePlan kPoe1Exchange[] = {
 	{ "Oil", "currency|" },       { "Essence", "currency|" },     { "Fossil", "currency|" },
 	{ "Resonator", "currency|" }, { "DeliriumOrb", "currency|" }, { "Tattoo", "currency|" },
 	{ "Omen", "currency|" },      { "Runegraft", "currency|" },   { "DivinationCard", "card|" },
-	// boss tickets and drops (王戰收益)
 	{ "Astrolabe", "currency|" }, { "AllflameEmber", "currency|" },
 };
 

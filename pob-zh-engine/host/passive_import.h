@@ -12,7 +12,7 @@
 // Sprite sheets are sourced from the user's PoB TreeData/<ver>/ when that
 // league folder exists locally (no download), else from the "assets" directory
 // next to data.json. Existing bundled data is only overwritten after the
-// conversion fully validates (same contract as atlas_import).
+// conversion fully validates.
 #pragma once
 
 #include <string>

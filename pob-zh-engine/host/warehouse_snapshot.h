@@ -91,7 +91,7 @@ struct WarehouseHistory {
 	// replaced, and a hash of the real name appended so two leagues never share a file.
 	static std::string LeagueFileStem(const std::string& league);
 
-	// Read-modify-write against the league's file. Two panels (standalone tool, atlas planner embed; two processes or
+	// Read-modify-write against the league's file. Two panels (standalone tool, launcher tab; two processes or
 	// tabs) can hold the same history, and a plain Save of a stale copy would erase the other's snapshots. Both reload,
 	// apply, prune, save, leaving *this equal to what was written. Not callable while a pointer into snaps is held (*this is replaced wholesale).
 	bool AppendAndSave(const std::wstring& exeDir, const std::string& game,

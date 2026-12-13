@@ -28,22 +28,25 @@ So the rules here are:
      silently reverting to English.
 
 Run:  python pob-zh-engine/tests/inject_cjk_test.py
-Needs: pip install lupa      (Lua 5.1, no PoB or engine build required)
+Needs: pip install lupa      (LuaJIT 2.1) and a deployment: both PoBs + engine/lua51.dll
 """
 
 import os
 import re
 import sys
 
+import ctypes
+
 try:
     import lupa.lua51 as lua51
+    import lupa.luajit21 as luajit21
 except ImportError:  # pragma: no cover
-    sys.exit("需要 lupa (Lua 5.1):  python -m pip install lupa")
+    sys.exit("需要 lupa (Lua 5.1 + LuaJIT 2.1):  python -m pip install lupa")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                      # pob-zh-engine/
 # POB_INJECT_TEST_DIST: a worktree has no deployed POB, so point at one that does
-# (e.g. D:\codeproject\PobTest). Default stays this checkout's dist/.
+# (e.g. D:\codeproject\Pob2\PobTools-Test). Default stays this checkout's dist/.
 DIST = os.environ.get("POB_INJECT_TEST_DIST") or os.path.join(ROOT, "dist")
 INJECT = os.path.join(ROOT, "poecharm_inject.lua")
 UI_API = os.path.join(ROOT, "ui_api.cpp")
@@ -160,17 +163,86 @@ class Fail(Exception):
     pass
 
 
-class Harness(object):
-    """One Lua 5.1 state running a real fork's Common.lua."""
+# The PoE2 fixtures are written in that fork's old class idiom: constructor passed
+# to newClass(), constructor arguments passed to new(). PoE2 0.23 moved to PoE1's
+# (constructor is a method named after the class, new(name):name(args)), so on such
+# an install the same fixtures are rewritten before they are loaded.
+_CTOR_IN_NEWCLASS = re.compile(
+    r'^local C = newClass\("(\w+)"((?:, "\w+")*), function\(self(?:, )?([^)]*)\)'
+    r'(?: (.*?) ?end\)$|\n(.*?)^end\)$)', re.M | re.S)
 
-    def __init__(self, fork, with_inject=True, lua_mod=None, game=None, define_game=True):
+
+def to_method_idiom(src):
+    def ctor(m):
+        name, parents, args, inline, block = m.groups()
+        body = block if inline is None else inline and "\t" + inline + "\n"
+        for parent in re.findall(r'\w+', parents):
+            body = body.replace("self.%s(" % parent, "self:%s(" % parent)
+        return ('local C = newClass("%s"%s)\nfunction C:%s(%s)\n%s\treturn self\nend'
+                % (name, parents, name, args, body))
+    src = _CTOR_IN_NEWCLASS.sub(ctor, src)
+    return re.sub(r'\bnew\("(\w+)", ', r'new("\1"):\1(', src)
+
+
+class EngineLua(object):
+    """The deployed engine's own lua51.dll, used as a compiler only.
+
+    Current POB sources use syntax (`+=`, `continue`, `?.`) that no lupa runtime
+    parses. The engine's LuaJIT does, and its bytecode loads into lupa's LuaJIT 2.1.
+    """
+    GLOBALS = -10002
+
+    def __init__(self):
+        path = os.path.join(DIST, "engine", "lua51.dll")
+        if not os.path.isfile(path):
+            sys.exit("找不到引擎的 %s(用 POB_INJECT_TEST_DIST 指到有部署的資料夾)" % path)
+        ptr, n = ctypes.c_void_p, ctypes.c_int
+        d = self.dll = ctypes.CDLL(path)
+        d.luaL_newstate.restype = ptr
+        d.luaL_openlibs.argtypes = [ptr]
+        d.luaL_loadstring.argtypes = [ptr, ctypes.c_char_p]
+        d.lua_pcall.argtypes = [ptr, n, n, n]
+        d.lua_pushlstring.argtypes = [ptr, ctypes.c_char_p, ctypes.c_size_t]
+        d.lua_setfield.argtypes = [ptr, n, ctypes.c_char_p]
+        d.lua_toboolean.argtypes = [ptr, n]
+        d.lua_tolstring.argtypes = [ptr, n, ctypes.POINTER(ctypes.c_size_t)]
+        d.lua_tolstring.restype = ptr
+        d.lua_settop.argtypes = [ptr, n]
+        self.state = d.luaL_newstate()
+        d.luaL_openlibs(self.state)
+
+    def compile(self, src, name):
+        """(True, bytecode) or (False, error message)."""
+        d, L = self.dll, self.state
+        for key, value in ((b"SRC", src), (b"NAME", name.encode("utf-8"))):
+            d.lua_pushlstring(L, value, len(value))
+            d.lua_setfield(L, self.GLOBALS, key)
+        d.luaL_loadstring(L, b"local f, e = loadstring(SRC, NAME) "
+                             b"if f then return true, string.dump(f) end return false, e")
+        if d.lua_pcall(L, 0, 2, 0) != 0:
+            raise Fail("engine lua51.dll could not compile " + name)
+        size = ctypes.c_size_t()
+        at = d.lua_tolstring(L, -1, ctypes.byref(size))
+        ok, out = bool(d.lua_toboolean(L, -2)), ctypes.string_at(at, size.value)
+        d.lua_settop(L, 0)
+        return ok, out if ok else out.decode("utf-8", "replace")
+
+
+ENGINE_LUA = EngineLua()
+BYTECODE = {}       # (chunk name, source) -> bytecode
+
+
+class Harness(object):
+    """One LuaJIT 2.1 state running a real fork's Common.lua."""
+
+    def __init__(self, fork, with_inject=True, game=None, define_game=True):
         self.fork = fork
         # PobToolsGame() 的回傳值(引擎的 translation_game()):預設跟 fork 一致;
         # define_game=False 模擬舊引擎 / 沒給 API,全域 PobToolsGame 不存在。
         self.game = game or ("poe1" if fork == "PoE1" else "poe2")
         self.define_game = define_game
         self.dir = FORKS[fork]
-        self.rt = (lua_mod or lua51).LuaRuntime(unpack_returned_tuples=True)
+        self.rt = luajit21.LuaRuntime(unpack_returned_tuples=True)
         self.source = None          # current PobToolsSetSource() name
         self.source_seen = set()    # every source active during a lookup
         self.lookups = []           # (text, source) of every lookup, in order
@@ -180,12 +252,16 @@ class Harness(object):
         # Tooltip lines arrive as "^xRRGGBBText"; the engine answers those by
         # colour segment. Off by default so the older tests keep exact-key lookup.
         self.loose_keys = False
+        self.method_ctor = False    # known once Common.lua is read
         self._load(PRELUDE)
         self._install_engine_globals()
         g = self.rt.globals()
         g["LoadModule"] = self._load_module
         g["PLoadModule"] = self._load_module
-        self._load(self._read(os.path.join(self.dir, "Modules", "Common.lua")))
+        common = self._read(os.path.join(self.dir, "Modules", "Common.lua"))
+        self._load(common)
+        # both idioms' new(): old "function new(className, ...)"
+        self.method_ctor = b"function new(className, ...)" not in common
         self.injected = False
         if with_inject:
             self.apply_inject()
@@ -197,6 +273,17 @@ class Harness(object):
             return f.read()
 
     def _chunk(self, src, name):
+        # "@<absolute path>" is a real file; everything else is a fixture
+        real = os.path.isabs(name[1:]) if name.startswith("@") else False
+        if self.method_ctor and not real:
+            src = to_method_idiom(src.decode("utf-8") if isinstance(src, bytes) else src).encode("utf-8")
+        elif real:
+            if (name, src) not in BYTECODE:
+                ok, out = ENGINE_LUA.compile(src, name)
+                if not ok:
+                    raise Fail(out)
+                BYTECODE[name, src] = out
+            src = BYTECODE[name, src]
         return self.rt.eval("function(s, n) return assert(loadstring(s, n)) end")(src, name)
 
     def _load(self, src, name="=harness"):
@@ -297,7 +384,7 @@ function PobToolsLogError(f, m) return __py_log_error(f, m) end
         return self._load(src if isinstance(src, bytes) else src.encode("utf-8"))
 
     def eval(self, expr):
-        return self.rt.eval(expr)
+        return self.rt.eval(to_method_idiom(expr) if self.method_ctor else expr)
 
     def klass(self, name):
         return self.rt.eval('common.classes["%s"]' % name)
@@ -448,8 +535,8 @@ CALCS_P2 = CALCS_P1.replace(
 
 
 def make(h, class_name):
-    """new(class):Ctor() on PoE1, new(class) on PoE2 -- the forks differ here."""
-    if h.fork == "PoE1":
+    """new(class):Ctor(), or new(class) on a PoE2 older than 0.23."""
+    if h.method_ctor:
         return h.eval('new("%s"):%s()' % (class_name, class_name))
     return h.eval('new("%s")' % class_name)
 
@@ -669,7 +756,7 @@ def test_paste_regression(fork):
         h.rt.globals()["IsKeyDown"] = lambda key: key == "CTRL"
         if with_inject:
             h.apply_inject()
-        if h.fork == "PoE1":
+        if h.method_ctor:
             obj = h.eval('new("EditControl")')
             h.eval('function(o) o:EditControl(nil, {0,0,100,20}) end')(obj)
         else:
@@ -1726,7 +1813,7 @@ def p3_harness(fork, with_inject=True):
 
 def p3_tree_tab(h):
     build = h.eval("function() return %s end" % P3_BUILD)()
-    if h.fork == "PoE1":
+    if h.method_ctor:
         tab = h.eval('function(b) return new("TreeTab"):TreeTab(b) end')(build)
     else:
         tab = h.eval('function(b) return new("TreeTab", b) end')(build)
@@ -2637,8 +2724,7 @@ def test_stat_gem_in_node(fork):
 
 def test_wrapped_arity_gem(fork):
     """ST-P1(4) -- GemTooltip.AddGemTooltip 包裝後 nparams 與上游相同(4、非 vararg)。"""
-    import lupa.luajit21 as luajit21
-    h = Harness(fork, with_inject=False, lua_mod=luajit21)
+    h = Harness(fork, with_inject=False)
     h.run(ARITY_STUBS)
     h.run(FAITHFUL_REQUIRE)
     path = os.path.join(h.dir, "Classes", "GemTooltip.lua")
@@ -2753,8 +2839,7 @@ ARITY_MUST = ("PassiveTreeView.AddNodeName",
 
 
 def test_wrapped_arity(fork):
-    import lupa.luajit21 as luajit21
-    h = Harness(fork, with_inject=False, lua_mod=luajit21)
+    h = Harness(fork, with_inject=False)
     h.run(ARITY_STUBS)
     for c in ARITY_CLASSES:
         h.run('LoadModule("Classes/%s")' % c)
@@ -2791,8 +2876,7 @@ ITEMSTAB_CTOR_P2 = ('local C = newClass("ItemsTab", function(self)\n'
 
 
 def test_wrapped_arity_instance(fork):
-    import lupa.luajit21 as luajit21
-    h = Harness(fork, with_inject=False, lua_mod=luajit21)
+    h = Harness(fork, with_inject=False)
     h.define("ItemsTab", ITEMSTAB_CTOR_P1, ITEMSTAB_CTOR_P2)
     h.apply_inject()
     tab = make(h, "ItemsTab")
@@ -3770,7 +3854,7 @@ function C:ModifyNodePopup(selectedNode)
 		end
 		for idx, desc in ipairs(wrapTable) do controls[idx] = { label = "^7"..desc } end
 	end
-	controls.modSelect = { list = modGroups, selIndex = 1, Draw = function() end,
+	controls.modSelect = { list = modGroups, selIndex = 1, Draw = function(self, viewPort) end,
 		selFunc = function(idx) constructUI(modGroups[idx]) end }
 	controls.modSelect.tooltipFunc = function(tooltip, mode, index, value)
 		tooltip:Clear()
@@ -4314,7 +4398,7 @@ function C:ModifyNodePopup(selectedNode)
 		end
 		for idx, desc in ipairs(wrapTable) do controls[idx] = { label = "^7"..desc } end
 	end
-	controls.modSelect = { list = modGroups, selIndex = 1, Draw = function() end,
+	controls.modSelect = { list = modGroups, selIndex = 1, Draw = function(self, viewPort) end,
 		selFunc = function(idx) constructUI(modGroups[idx]) end }
 	controls.modSelect.tooltipFunc = function(tooltip, mode, index, value)
 		tooltip:Clear()
@@ -4337,7 +4421,7 @@ function C:FindTimelessJewel()
 	end
 	table.sort(modData, function(a, b) return a.label < b.label end)
 	table.insert(modData, 1, { label = "Total Strength", descriptions = { "%(hybrid)s" }, id = "total_strength" })
-	controls.nodeSelect = { list = modData, selIndex = 1, Draw = function() end }
+	controls.nodeSelect = { list = modData, selIndex = 1, Draw = function(self, viewPort) end }
 	controls.nodeSelect.tooltipFunc = function(tooltip, mode, index, value)
 		tooltip:Clear()
 		if mode ~= "OUT" and value.descriptions then
@@ -4539,23 +4623,29 @@ def test_sid_conquered_original_lines(fork):
 # (物品浮窗裡唯一的斜體行)。期望:傳奇/遺物物品的這些行不翻,並向引擎登記整串維持英文(繪製時也不翻)。
 FL_LINE = "A lightless world"
 DICT[None]["A lightless world"] = "A 無光芒 世界地圖"
+FL_FULL = "Zzqfl whole paragraph"
+DICT[None][FL_FULL] = "整段風味"
 
 
-def fl_tooltip(fork, rarity, define_keep=True, other=False):
-    """回 (h, ok, err, 物品浮窗各行, 登記維持英文的字串)。other=True 時同一句改當一般行(非斜體)畫。"""
+def fl_tooltip(fork, rarity, define_keep=True, other=False, flavour=None):
+    """回 (h, ok, err, 物品浮窗各行, 繪製時維持英文的字串)。other=True 時同一句改當一般行(非斜體)畫;
+    flavour = POB 的 data.flavourText 裡這件傳奇的整段。"""
     h = stat_harness(fork, {})
     kept = []
     if define_keep:
-        h.rt.globals()["__py_keep"] = lambda s: kept.append(s)
-        h.run(b"function PobToolsKeepEnglish(s) __py_keep(s) end")
+        h.rt.globals()["__py_scope"] = lambda t=None: kept.extend(t.values() if t is not None else [])
+        h.run(b"function PobToolsSetKeepEnglishScope(t) __py_scope(t) end")
+    if flavour:
+        h.eval('function(l) data = data or {} data.flavourText = { { name = "Crown of the Pale King", text = { l } } } end')(flavour)
     tab = make(h, "ItemsTab")
     tip = make(h, "Tooltip")
     item = h.eval('function(r, l, o) local it = { rarity = r, title = "Crown of the Pale King", '
                   'baseName = "Regicide Mask", base = {}, name = "Crown of the Pale King, Regicide Mask" } '
                   'if o then it.otherLines = { colorCodes.UNIQUE .. l } else it.flavourLines = { l } end '
-                  'return it end')(rarity, FL_LINE, other)
+                  'return it end')(rarity, flavour or FL_LINE, other)
     ok, err = h.eval('function(tab, t, item) local ok, e = pcall(function() '
-                     'tab:AddItemTooltip(t, item) end) return ok, e end')(tab, tip, item)
+                     'tab:AddItemTooltip(t, item) t:Draw(0, 0, nil, nil, { x = 0, y = 0, width = 1920, height = 1080 }) '
+                     'end) return ok, e end')(tab, tip, item)
     return h, ok, err, [l for l in tooltip_lines(h, tip) if l is not None], kept
 
 
@@ -4594,30 +4684,32 @@ def fl_wrapped(fork):
 
 
 def test_fl_wrapped_scope(fork):
-    """FL5 ~ FL6 -- 風味行斷行後:帶色碼的整行/首段全域登記;無色碼的後續段只在該浮窗繪製期間維持英文。"""
+    """FL5 ~ FL6 -- 風味行斷行後:每一段都只在該浮窗繪製期間維持英文,不做全域登記。"""
     h, ok, err, kept, drawn, after, cleared = fl_wrapped(fork)
     check("%s FL5 斷行的風味浮窗本身不出錯(含繪製)" % fork, ok, repr(err))
-    check("%s FL5 全域登記只有帶色碼的整行與首段,不含無色碼的後續段" % fork,
-          ok and "^xAF6025" + FL_WRAPPED in kept and "^xAF6025Line one of zzqfl" in kept
-          and all(k.startswith("^x") for k in kept), "kept=%r" % kept)
-    piece = [sc for t, sc in drawn if t == "line two of zzqfl"]
-    check("%s FL6 後續段在該浮窗繪製時位於維持英文範圍內" % fork,
-          ok and piece and "line two of zzqfl" in piece[0], "drawn=%r" % drawn)
+    check("%s FL5 不做全域登記(會讓別處同字串也不翻)" % fork, ok and kept == [], "kept=%r" % kept)
+    # PoE2 0.23 起 Tooltip:AddLine 會替後續段補上色碼,畫出來的字串兩版不同
+    pieces = [(t, sc) for t, sc in drawn if "of zzqfl" in t]
+    check("%s FL6 每一段在該浮窗繪製時都位於維持英文範圍內" % fork,
+          ok and len(pieces) == 2 and all(t in sc for t, sc in pieces), "drawn=%r" % drawn)
     check("%s FL6 繪製結束後範圍清空(不影響別處同字串)" % fork, ok and after == [], "after=%r" % after)
     check("%s FL6 浮窗 Clear 重建後不再帶舊範圍" % fork,
-          ok and all("line two of zzqfl" not in sc for t, sc in cleared), "cleared=%r" % cleared)
+          ok and cleared and all(sc == [] for t, sc in cleared), "cleared=%r" % cleared)
 
 
 def test_fl_unique_flavour_stays_english(fork):
-    """FL1 ~ FL4 -- 傳奇物品浮窗的風味文字行維持英文並登記;非傳奇物品、非風味行照舊翻。"""
+    """FL1 ~ FL4 -- 沒有整段譯文的傳奇風味行維持英文(繪製時也是),有的照翻;非傳奇物品、非風味行照舊翻。"""
     want_en = "^xAF6025" + FL_LINE
     h, ok, err, lines, kept = fl_tooltip(fork, "UNIQUE")
     check("%s FL1 傳奇物品浮窗本身不出錯" % fork, ok, repr(err))
     check("%s FL1 傳奇風味文字行維持英文" % fork, want_en in lines, "lines=%r" % lines)
-    check("%s FL1 該行整串向引擎登記維持英文(繪製時也不翻)" % fork, kept == [want_en], "kept=%r" % kept)
+    check("%s FL1 該行在浮窗繪製時位於維持英文範圍內" % fork, kept == [want_en], "kept=%r" % kept)
     hr, okr, errr, linesr, keptr = fl_tooltip(fork, "RELIC")
     check("%s FL1 遺物物品同樣維持英文" % fork, okr and want_en in linesr and keptr == [want_en],
           "lines=%r kept=%r" % (linesr, keptr))
+    h5, ok5, err5, lines5, kept5 = fl_tooltip(fork, "UNIQUE", flavour=FL_FULL)
+    check("%s FL1 整段都有譯文的傳奇風味照翻" % fork,
+          ok5 and "^xAF6025整段風味" in lines5 and not kept5, "lines=%r kept=%r err=%r" % (lines5, kept5, err5))
     h2, ok2, err2, lines2, kept2 = fl_tooltip(fork, "RARE")
     check("%s FL2 非傳奇物品的斜體行照舊翻譯(不登記)" % fork,
           ok2 and "^xAF6025A 無光芒 世界地圖" in lines2 and not kept2, "lines=%r kept=%r" % (lines2, kept2))
@@ -4625,7 +4717,7 @@ def test_fl_unique_flavour_stays_english(fork):
     check("%s FL3 傳奇物品的一般行(非斜體)照舊翻譯" % fork,
           ok3 and "^xAF6025A 無光芒 世界地圖" in lines3 and not kept3, "lines=%r kept=%r" % (lines3, kept3))
     h4, ok4, err4, lines4, kept4 = fl_tooltip(fork, "UNIQUE", define_keep=False)
-    check("%s FL4 舊引擎(無 PobToolsKeepEnglish)風味行仍不翻、不報錯" % fork,
+    check("%s FL4 舊引擎(無 PobToolsSetKeepEnglishScope)風味行仍不翻、不報錯" % fork,
           ok4 and want_en in lines4, "lines=%r err=%r" % (lines4, err4))
 
 

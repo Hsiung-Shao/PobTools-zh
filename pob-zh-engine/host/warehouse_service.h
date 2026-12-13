@@ -1,4 +1,4 @@
-// 倉庫收益統計 — the worker behind the panel. Same shape as AtlasUpdater: one worker thread, command queue in,
+// 倉庫收益統計 — the worker behind the panel. Same shape as the data updaters: one worker thread, command queue in,
 // Status snapshot out, polled every frame. All network (stash fetches, ninja pricing) happens here.
 #pragma once
 

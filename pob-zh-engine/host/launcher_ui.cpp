@@ -29,11 +29,9 @@
 #include "window_dock.h"
 #include "window_manager.h"   // DockTabLabel
 // Tools that draw inside this window rather than in one of their own.
-#include "atlas_planner.h"
 #include "filter_editor.h"
 #include "launcher_editor.h"
 #include "warehouse_tool.h"
-#include "boss_profit_tool.h"
 #include "timeless_jewel_ui.h"
 #include "tool_panel.h"
 #include "../translate/startup_trace.h"
@@ -67,7 +65,7 @@
 #include <thread>
 #include <vector>
 
-// Tools (filter editor / atlas planner / timeless jewel) run as child processes
+// Tools (filter editor / timeless jewel) run as child processes
 // of the same exe so the launcher window stays open; spawning lives in
 // PobLaunch::SpawnToolDetached, which also REMEMBERS the process. The launcher
 // used to close the handle immediately and therefore had no way to know that a
@@ -428,7 +426,7 @@ struct LauncherFonts {
 	// Whether the Lucide icons made it into the faces. False on the last-resort
 	// ASCII atlas, and then PobUi::Icon draws nothing.
 	bool icons = false;
-	// ToolPanelHost::big -- digits and '/' only, for the atlas planner's points
+	// ToolPanelHost::big -- digits and '/' only, for the tools' points
 	// counter. Twelve glyphs, so it is built unconditionally rather than making the
 	// panel lay itself out two different ways.
 	ImFont* big = nullptr;
@@ -2601,11 +2599,9 @@ LauncherResult ShowLauncher(LauncherConfig& cfg, InstallInfo& installs, const st
 			};
 			const ToolDef tools[] = {
 				{ PobIcon::Funnel, S.filterEditor, nullptr, S.tipFilter, &CreateFilterEditorPanel, L"--filter-editor", PobLaunch::InstanceKind::FilterEditor, S.filterEditor },
-				{ PobIcon::Crosshair, S.atlasPlanner, nullptr, S.tipAtlas, &CreateAtlasPlannerPanel, L"--atlas", PobLaunch::InstanceKind::AtlasPlanner, S.atlasPlanner },
 				{ PobIcon::Gem, S.timelessJewel, nullptr, S.tipTimeless, &CreateTimelessJewelPanel, L"--timeless-jewel", PobLaunch::InstanceKind::TimelessJewel, S.timelessJewel },
 				// TEST-channel stash revenue tracker (POESESSID; see warehouse_tool.h).
 				{ PobIcon::ChartColumn, S.warehouseTool, S.warehouseBadge, S.tipWarehouse, &CreateWarehousePanel, L"--warehouse", PobLaunch::InstanceKind::Warehouse, S.warehouseTool },
-				{ PobIcon::TrendingUp, S.bossProfitTool, "PoE1 Beta", S.tipBossProfit, &CreateBossProfitPanel, L"--boss-profit", PobLaunch::InstanceKind::BossProfit, S.bossProfitTool },
 				// Edits dist\Data\{game}\{locale}\*.json in place. Separate mode opens
 				// it IN-PROCESS (openEditor makes ShowLauncher return) so the
 				// launcher's own labels reload on the way back; tabbed mode cannot
@@ -3906,10 +3902,8 @@ LauncherResult ShowLauncher(LauncherConfig& cfg, InstallInfo& installs, const st
 			// POB one (the label's icon glyph is part of the body font).
 			const char* icon = nullptr;
 			if (ep.label == S.filterEditor) icon = PobIcon::Funnel;
-			else if (ep.label == S.atlasPlanner) icon = PobIcon::Crosshair;
 			else if (ep.label == S.timelessJewel) icon = PobIcon::Gem;
 			else if (ep.label == S.warehouseTool) icon = PobIcon::ChartColumn;
-			else if (ep.label == S.bossProfitTool) icon = PobIcon::TrendingUp;
 			else if (ep.label == S.editor) icon = PobIcon::Languages;
 			std::string label = ((icon && fonts.icons) ? std::string(icon) + " " : std::string()) + ep.label +
 			                    "###panel" + ep.panel->PanelId();

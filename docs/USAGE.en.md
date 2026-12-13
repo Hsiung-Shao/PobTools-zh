@@ -14,8 +14,8 @@ placed at the same level:
 
 - Each detected game version is listed as a row showing the POB version number and a
   **Launch** button.
-- The toolbar at the top opens the translation editor, filter editor, atlas strategy and
-  timeless jewel calculator.
+- The toolbar at the top opens the translation editor, filter editor and timeless
+  jewel calculator.
 - Tools open as separate windows (since v0.5.0); the launcher stays open, so several tools
   can be used at once.
 - The status bar at the bottom switches the **UI language** (Traditional Chinese /
@@ -43,9 +43,8 @@ These two settings affect only the launcher and its tool windows; POB itself is 
 
 - **Font size**: a slider in the "Interface" section of the Settings page, 14–26 px,
   default 19. The whole launcher UI (text, buttons, spacing) scales together and applies as
-  soon as you release the slider; tools opened as separate windows (filter editor, atlas
-  strategy, …) pick up the same size the next time they open. "Reset to default" returns
-  to 19 px.
+  soon as you release the slider; tools opened as separate windows (filter editor, …)
+  pick up the same size the next time they open. "Reset to default" returns to 19 px.
 - **Window size**: the launcher window can simply be resized by dragging its edge; the
   size after release is remembered automatically. You can also type width x height
   directly in the "Interface" section of the Settings page. "Separate desktop windows" and
@@ -143,8 +142,8 @@ both follow whichever line the Settings page selects.
 > **Clear** deletes the saved token and returns to anonymous requests.
 > The token is encrypted for the current Windows user in `PobTools\github_token.bin`,
 > never written to the ini or logs, and sent only to `api.github.com`. Save it again
-> after changing computers or Windows users. Tool windows that are already open (atlas
-> and the like) follow a saved or cleared token without restarting. An expired or revoked
+> after changing computers or Windows users. Tool windows that are already open
+> follow a saved or cleared token without restarting. An expired or revoked
 > token falls back to anonymous requests, and Settings shows "Token invalid or expired" so
 > you can replace or clear it. Authenticated requests still have rate limits.
 
@@ -186,43 +185,7 @@ game can read) and can be dropped straight into the game's filter folder.
 
 ---
 
-## 4. Atlas strategy
-
-Plans the atlas passive tree. Open it from the launcher toolbar or directly with
-`pob-zh.exe --atlas`.
-
-### Basics
-
-- **Pan**: drag the canvas; **zoom**: mouse wheel.
-- **Allocate**: click a node to allocate / deallocate; the shortest path (BFS) from the
-  start to the target is computed automatically.
-- Node names and stats are shown in Chinese (F2 or the button switches to the English
-  reference).
-
-### Side-bar statistics
-
-The right-hand panel aggregates the bonuses of the current allocation live:
-
-- The top shows the passive points used and a progress bar.
-- The search box filters the statistics and the node list by Chinese or English keywords.
-- Clicking a node in the list **glides** the view to it and marks it with a gold ring.
-
-### Multiple builds and sharing
-
-- Several builds can be created and switched, added or removed from a dropdown.
-- **Export** to a json file, or generate a **share code** (`PTAT1|...`); others can restore
-  it by importing the file or pasting the code.
-
-### Automatic updates for new leagues
-
-The update button on the toolbar (or `pob-zh.exe --atlas-update`) checks GitHub for the
-latest atlas data and downloads and hot-reloads the new league's tree and images in one
-click. If the Chinese names have not caught up yet, new nodes show in English first and are
-filled in automatically on the next check.
-
----
-
-## 5. Timeless jewel calculator
+## 4. Timeless jewel calculator
 
 Calculates how each Timeless Jewel seed changes the passive nodes:
 
@@ -233,7 +196,7 @@ Calculates how each Timeless Jewel seed changes the passive nodes:
 
 ---
 
-## 6. Updating the translation data
+## 5. Updating the translation data
 
 ### Regular users
 
@@ -256,7 +219,7 @@ still updates). You are still notified when new data is available and can take i
 Dictionary format, placeholder rules, local testing and how to submit a pull request are all
 in **[TRANSLATING.en.md](TRANSLATING.en.md)**.
 
-## 7. When POB or PobTools freezes
+## 6. When POB or PobTools freezes
 
 "Open the problem log folder" at the bottom of the Settings page opens
 `PobTools\logs\`. Whenever something fails, the reason is written there; when

@@ -117,14 +117,11 @@ void RightText(const char* text, const ImVec4& col)
 	ImGui::TextColored(col, "%s", text);
 }
 
-// Shared with the atlas planner's cost card (warehouse_format.h).
 using WhFmt::FormatChaos;
 using WhFmt::FormatValue;
 
 class WarehousePanel : public IToolPanel {
 public:
-	WarehousePanel() = default;
-	explicit WarehousePanel(const WarehouseEmbed& e) : embed_(e) {}
 
 	bool Init(const ToolPanelHost& host) override
 	{
@@ -148,10 +145,10 @@ public:
 		icons_.Init(exeDir_);
 		svc_.Init(exeDir_);
 		svc_.SetGame(state_.game);
-		// Standalone: a first run with no session id opens on the explanation page.
+		// A first run with no session id opens on the explanation page.
 		ownPage_ = state_.sessid.empty() ? 1 : 0;
 		// Test aid (POBTOOLS_WAREHOUSE_PAGE, with POBTOOLS_TOOL_SHOT): open the standalone window on a page.
-		if (!embed_.page) {
+		{
 			wchar_t pg[32] = L"";
 			const DWORD n = GetEnvironmentVariableW(L"POBTOOLS_WAREHOUSE_PAGE", pg, 32);
 			const std::wstring page = (n > 0 && n < 32) ? std::wstring(pg) : std::wstring();
@@ -216,16 +213,10 @@ public:
 			PobUi::ShowToast(st_.message.c_str(), PobUi::Tone::Ok);
 		lastPhase_ = st_.phase;
 
-		Page page = Page::Revenue;
-		if (embed_.page) {
-			const int p = *embed_.page;
-			page = p == 1 ? Page::Help : p == 2 ? Page::Settings : Page::Revenue;
-		} else {
-			const char* tabs[3] = { u8"收益", u8"說明", u8"設定" };
-			ownPage_ = PobUi::PageTabs("##wh_pages", ownPage_, tabs, 3);
-			ImGui::Dummy(ImVec2(0, D(4.0f)));
-			page = ownPage_ == 1 ? Page::Help : ownPage_ == 2 ? Page::Settings : Page::Revenue;
-		}
+		const char* tabs[3] = { u8"收益", u8"說明", u8"設定" };
+		ownPage_ = PobUi::PageTabs("##wh_pages", ownPage_, tabs, 3);
+		ImGui::Dummy(ImVec2(0, D(4.0f)));
+		const Page page = ownPage_ == 1 ? Page::Help : ownPage_ == 2 ? Page::Settings : Page::Revenue;
 
 		switch (page) {
 		case Page::Help: drawHelpPage(); break;
@@ -275,7 +266,7 @@ private:
 		       st_.phase != WarehousePhase::Error;
 	}
 
-	// The history file may also be written by another panel (standalone tool / atlas planner embed);
+	// The history file may also be written by another panel (launcher tab / standalone tool);
 	// writes are read-modify-write, and this reload makes their snapshots show up within seconds.
 	void reloadIfChanged()
 	{
@@ -383,15 +374,8 @@ private:
 		return std::string();
 	}
 
-	// The 「前往設定」 of a setup banner: the host's page when it owns the tabs.
-	void goSettings()
-	{
-		if (embed_.page) {
-			if (embed_.goPage) embed_.goPage(2);
-		} else {
-			ownPage_ = 2;
-		}
-	}
+	// The 「前往設定」 of a setup banner.
+	void goSettings() { ownPage_ = 2; }
 
 	// 收益 page
 
@@ -434,8 +418,6 @@ private:
 		para(u8"把你勾選的倉庫分頁拍成快照，之後每拍一次就與上一次比對，算出這段期間倉庫"
 		     u8"價值的變化。變化拆成兩部分：數量變化（東西真的多了或少了）與市價波動"
 		     u8"（東西沒動，行情變了）。估價來自 poe.ninja，目前只支援 PoE1 國際服。");
-		para(u8"在輿圖策略裡，一段收益紀錄可以綁進方案，和每張地圖的成本一起算出刷圖收益"
-		     u8"／小時，並隨分享碼帶給別人。");
 		end();
 
 		section("##h_start", u8"快速上手");
@@ -538,12 +520,6 @@ private:
 
 		ImGui::BeginGroup();
 		drawAccountCard(leftW);
-		if (embed_.settingsBottom) {
-			ImGui::Dummy(ImVec2(0, D(4.0f)));
-			PobUi::CardBegin("##wh_rec", nullptr, nullptr, nullptr, true, leftW);
-			embed_.settingsBottom();
-			PobUi::CardEnd();
-		}
 		ImGui::EndGroup();
 
 		ImGui::SetCursorScreenPos(ImVec2(top.x + leftW + gap, top.y));
@@ -784,7 +760,7 @@ private:
 		drawActionRow();
 
 		const char* missing = setupMissing();
-		const char* goLabel = (embed_.page && !embed_.goPage) ? nullptr : u8"前往設定";
+		const char* goLabel = u8"前往設定";
 		if (st_.phase == WarehousePhase::Error) {
 			ImGui::Dummy(ImVec2(0, D(2.0f)));
 			if (PobUi::Banner("##wh_err", PobUi::BannerTone::Bad, PobIcon::CircleX, st_.message.c_str(),
@@ -800,19 +776,7 @@ private:
 		ImGui::Dummy(ImVec2(0, D(4.0f)));
 
 		if (history_.snaps.empty()) {
-			// The host's card (the per-map cost) needs no snapshot: keep it.
-			const float gap = D(12.0f);
-			const float avail = ImGui::GetContentRegionAvail().x;
-			float emptyW = avail;
-			if (embed_.topCard) {
-				const float w1 = std::floor((avail - gap) * 1.15f / 2.15f);
-				emptyW = avail - w1 - gap;
-				PobUi::CardBegin("##wh_cost", nullptr, nullptr, nullptr, true, w1);
-				embed_.topCard();
-				PobUi::CardEnd();
-				ImGui::SameLine(0, gap);
-			}
-			PobUi::CardBegin("##wh_empty", nullptr, u8"尚無快照", nullptr, true, emptyW);
+			PobUi::CardBegin("##wh_empty", nullptr, u8"尚無快照", nullptr, true, ImGui::GetContentRegionAvail().x);
 			HintWrapped(u8"尚無快照。在「設定」填好帳號並勾選分頁後按「立即快照」。", PobUi::CardInnerWidth());
 			PobUi::CardEnd();
 			return;
@@ -826,35 +790,23 @@ private:
 		drawKpis(d, *start, latest);
 		ImGui::Dummy(ImVec2(0, D(2.0f)));
 
-		// Second row: the host's cost card (standalone: the chart) beside 主要增減, 1.15 : 1, each as tall as the taller.
+		// Second row: the chart beside 主要增減, 1.15 : 1, each as tall as the taller.
 		const float gap = D(12.0f);
 		const float avail = ImGui::GetContentRegionAvail().x;
 		const float w1 = std::floor((avail - gap) * 1.15f / 2.15f);
 		const float w2 = avail - w1 - gap;
-		float nat1 = 0.0f;
-		if (embed_.topCard) {
-			PobUi::CardBegin("##wh_cost", nullptr, nullptr, nullptr, true, w1, row2MinH_);
-			embed_.topCard();
-			PobUi::CardEnd();
-			nat1 = PobUi::CardNaturalHeight();
-		} else {
-			drawCurveCard(w1, row2MinH_, (std::max)(D(96.0f), moversNat_ - curveChrome_));
-			nat1 = PobUi::CardNaturalHeight();
-		}
+		drawCurveCard(w1, row2MinH_, (std::max)(D(96.0f), moversNat_ - curveChrome_));
+		const float nat1 = PobUi::CardNaturalHeight();
 		ImGui::SameLine(0, gap);
 		drawMoversCard(d, latest, w2, row2MinH_);
 		moversNat_ = PobUi::CardNaturalHeight();
 		row2MinH_ = (std::max)(nat1, moversNat_);
 
-		if (embed_.topCard) {
-			ImGui::Dummy(ImVec2(0, D(2.0f)));
-			drawCurveCard(avail, 0.0f, D(80.0f));
-		}
 		ImGui::Dummy(ImVec2(0, D(2.0f)));
 		drawBottom();
 	}
 
-	// 立即快照 | session pill | last / next snapshot ...... host's bind button.
+	// 立即快照 | session pill | last / next snapshot.
 	void drawActionRow()
 	{
 		// The shared guard's word as of its last 2-second refresh (a click re-reads it under the lock).
@@ -920,12 +872,6 @@ private:
 		if (hintTip && ImGui::IsItemHovered()) PobUi::Tooltip(hintTip);
 		x = ImGui::GetItemRectMax().x + gap;
 
-		// The host's end of the row (the atlas planner's bind button), right-aligned.
-		if (embed_.topBar) {
-			const float w = embed_.topBarWidth ? embed_.topBarWidth() : 0.0f;
-			ImGui::SetCursorScreenPos(ImVec2((std::max)(x, row.x + rowW - w), row.y));
-			embed_.topBar();
-		}
 		ImGui::SetCursorScreenPos(row);
 		ImGui::Dummy(ImVec2(rowW, rowH));
 	}
@@ -1781,13 +1727,12 @@ private:
 		}
 	}
 
-	// The three pages, picked by our own tab bar or a host's; the host speaks in ints (WarehouseEmbed::page).
+	// The three pages, picked by the panel's own tab bar.
 	enum class Page { Revenue, Help, Settings };
 
 	const ToolPanelHost* host_ = nullptr;
 	std::wstring exeDir_;
-	WarehouseEmbed embed_;   // what an embedding host adds; empty when standalone
-	int ownPage_ = 0;        // standalone: 0 收益, 1 說明, 2 設定
+	int ownPage_ = 0;        // 0 收益, 1 說明, 2 設定
 	bool copyZh_ = false;    // the interface is 繁中: copy buttons copy the Chinese name
 
 	WarehouseUiState state_;
@@ -1844,11 +1789,6 @@ private:
 IToolPanel* CreateWarehousePanel()
 {
 	return new WarehousePanel();
-}
-
-IToolPanel* CreateWarehousePanelEmbedded(const WarehouseEmbed& embed)
-{
-	return new WarehousePanel(embed);
 }
 
 void ShowWarehouseTool(const std::wstring& exeDir, const std::wstring& game,

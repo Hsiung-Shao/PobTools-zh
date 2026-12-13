@@ -13,7 +13,7 @@
 
 unsigned char* DecodeImageRGBA(const unsigned char* data, int len, int* w, int* h)
 {
-	// GGG's atlastree-export ships webp sheets from 3.30 on; stb has no webp.
+	// GGG's tree exports can ship webp sheets; stb has no webp.
 	if (len >= 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) {
 		unsigned char* px = WebPDecodeRGBA(data, (size_t)len, w, h);
 		if (!px) return nullptr;

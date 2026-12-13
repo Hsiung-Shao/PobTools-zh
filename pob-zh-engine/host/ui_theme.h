@@ -46,7 +46,7 @@ inline constexpr std::uint32_t Canvas        = Rgb(0x08, 0x0a, 0x0c);
 // Banner outlines (component styles, not tokens of their own in tokens.json).
 inline constexpr std::uint32_t BannerWarnEdge = Rgb(0x4a, 0x3c, 0x1c);
 inline constexpr std::uint32_t BannerBadEdge  = Rgb(0x4d, 0x24, 0x27);
-// Canvas nodes shared by the atlas planner and the timeless-jewel view.
+// Canvas nodes of the timeless-jewel view.
 inline constexpr std::uint32_t TreeKeystone  = Rgb(0xd9, 0x73, 0xd9);
 inline constexpr std::uint32_t TreeNotable   = Rgb(0xf2, 0xcc, 0x66);
 inline constexpr std::uint32_t TreeSocket    = Rgb(0x6f, 0xa8, 0xff);

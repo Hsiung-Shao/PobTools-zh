@@ -12,11 +12,10 @@
 ```text
 PobTools/
 |-- pob-zh-engine/                 PobTools desktop app and translation engine
-|   |-- host/                      Launcher, editors, atlas planner, shared UI theme
+|   |-- host/                      Launcher, editors, tools, shared UI theme
 |   |   `-- data/                  Prebuilt runtime data (translated dictionaries, trees)
 |   |       |-- fonts/             Shipped CJK font (installed to Fonts/ beside the exe)
-|   |       |-- bridge/            Lua bridge + MCP tool definitions for the headless engine
-|   |       `-- atlas_versions/    Per-season atlas tree data
+|   |       `-- bridge/            Lua bridge + MCP tool definitions for the headless engine
 |   |-- engine/                    SimpleGraphic-derived Lua host (+ headless bridge/IPC)
 |   |-- translate/                 Runtime translation lookup and hooks
 |   |-- ui/                        New interface (Svelte + Vite), hosted via WebView2
@@ -43,8 +42,7 @@ artifacts under `dist-release/`) are kept local and listed in `.gitignore`.
 - `pob-zh-engine/host/launcher_ui.cpp` renders the game launcher and tool entry points.
 - `pob-zh-engine/host/launcher_editor.cpp` renders the translation dictionary editor.
 - `pob-zh-engine/host/filter_editor.cpp` and `editor_shell.cpp` own the filter editor application shell.
-- `pob-zh-engine/host/atlas_planner.cpp` owns the atlas planner window and its canvas/panel layout.
-- `pob-zh-engine/host/data/*.json` holds prebuilt runtime data (translated dictionaries, atlas/passive trees) the app loads at runtime.
+- `pob-zh-engine/host/data/*.json` holds prebuilt runtime data (translated dictionaries, passive tree) the app loads at runtime.
 - `pob-zh-engine/host/data/fonts/` holds the shipped CJK font. `host/data/` is the single source for everything CMake installs beside the exe — editing the copy under the deployment directory is silently reverted by the next `cmake --install`.
 - `pob-zh-engine/translate/` owns runtime translation data loading and lookup.
 

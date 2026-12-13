@@ -2190,8 +2190,8 @@ static const PobToolsSourcePatch kPobToolsSourcePatches[] = {
 	// shape, different closure (fuzzyScore). Only its rank-1 branch -- a plain
 	// substring find -- can match Chinese; the other two branches split on %w+,
 	// which never matches a CJK byte. That is enough: rank 1 is the exact
-	// "type what you see" case. PoE2 has no such popup, so the anchor simply
-	// finds nothing there. Upstream moved fuzzyScore out of ConfigTab.lua into
+	// "type what you see" case. An older PoE2 POB has no such popup and no such
+	// file, so nothing is reported there. Upstream moved fuzzyScore out of ConfigTab.lua into
 	// Modules/ConfigModBrowser.lua, loaded with require() -- which is why
 	// pobtools_require_searcher exists.
 	{ u8"自訂修飾符的「新增修飾符」搜尋打不進中文",
@@ -2199,8 +2199,7 @@ static const PobToolsSourcePatch kPobToolsSourcePatches[] = {
 	  "local modLower = modText:lower()",
 	  " if PobToolsTranslateDisplay and searchStr:find(\"[\\128-\\255]\") then "
 	  "local _ptzh = PobToolsTranslateDisplay(modText) "
-	  "if _ptzh then modLower = modLower .. \"\\n\" .. StripEscapes(_ptzh):lower() end end",
-	  nullptr, /*oneForkOnly=*/true },
+	  "if _ptzh then modLower = modLower .. \"\\n\" .. StripEscapes(_ptzh):lower() end end" },
 
 	// Item tooltip title. The item LISTS draw "<title>, <base type>", and the
 	// base type is what proves the string is an item name -- see the comma path

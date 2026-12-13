@@ -116,7 +116,7 @@ void IconManager::Init(const std::wstring& exeDir)
 					if (v.is_string()) paths_.emplace(k, v.get<std::string>());
 		} catch (...) {}
 	}
-	// The worker starts even without the index: callers that already know an art path (atlas planner) need none.
+	// The worker starts even without the index: callers that already know an art path (the warehouse panel) need none.
 	cacheDir_ = exeDir + L"PobTools\\cache\\icons\\";
 	SHCreateDirectoryExW(nullptr, cacheDir_.c_str(), nullptr); // best-effort
 

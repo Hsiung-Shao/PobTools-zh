@@ -6,6 +6,7 @@
   import { t } from "$lib/i18n";
   import { app } from "$lib/state.svelte";
   import { layout } from "$lib/layout.svelte";
+  import LoadoutDialogs from "$lib/ui/LoadoutDialogs.svelte";
   import Select from "$lib/ui/Select.svelte";
 
   const h = $derived(app.header);
@@ -29,46 +30,7 @@
 
   // Build.lua's loadout drop-down: one pick switches tree, items, skills and config
   let loadouts = $state<LoadoutList | null>(null);
-  let loadoutRev = "";
-  let newLoadout = $state<string | null>(null);
-  $effect(() => {
-    const rev = app.dataRev;
-    if (!app.loaded) return;
-    if (rev === loadoutRev) return;
-    loadoutRev = rev;
-    untrack(async () => {
-      try {
-        loadouts = await api.listLoadouts();
-      } catch {
-        loadouts = null;
-      }
-    });
-  });
-  async function pickLoadout(v: string) {
-    const i = Number(v);
-    const e = loadouts?.entries.find((x) => x.index === i);
-    if (!e) return;
-    if (e.label === "New Loadout") {
-      newLoadout = "";
-      return;
-    }
-    const r = await app.run(() => api.selectLoadout(i));
-    if (r) {
-      loadouts = r;
-      await app.refresh();
-    }
-  }
-  async function makeLoadout() {
-    const title = (newLoadout ?? "").trim();
-    const i = loadouts?.entries.find((x) => x.label === "New Loadout")?.index;
-    newLoadout = null;
-    if (!title || !i) return;
-    const r = await app.run(() => api.selectLoadout(i, title));
-    if (r) {
-      loadouts = r;
-      await app.refresh();
-    }
-  }
+  let loadoutDialogs = $state<LoadoutDialogs>();
 
   let saveAsOpen = $state(false);
   let saveAsName = $state("");
@@ -150,7 +112,7 @@
   {#if app.loaded && loadouts && loadouts.entries.length > 1}
     <span class="loadout">
       {#if !layout.narrow}<span class="k">{t("bar.loadout")}</span>{/if}
-      <Select class="select sm" ariaLabel={t("bar.loadout")} value={String(loadouts.selIndex)} title={t("bar.loadout")} options={loadouts.entries.map((e) => ({ value: String(e.index), label: e.kind === "loadout" ? e.label : e.labelZh || e.label, disabled: e.kind === "header" }))} onchange={(v) => pickLoadout(String(v))} />
+      <Select class="select sm" ariaLabel={t("bar.loadout")} value={String(loadouts.selIndex)} title={t("bar.loadout")} options={loadouts.entries.map((e) => ({ value: String(e.index), label: e.kind === "loadout" ? e.label : e.action === "manage" ? t("bar.manageLoadouts") : e.labelZh || e.label, disabled: e.kind === "header" }))} onchange={(v) => loadoutDialogs?.pick(Number(v))} />
     </span>
     <span class="vsep"></span>
   {/if}
@@ -186,20 +148,7 @@
   {/if}
 </header>
 
-{#if newLoadout !== null}
-  <div class="modal">
-    <div class="dialog">
-      <div class="label">{t("bar.newLoadout")}</div>
-      <p class="dim">{t("bar.newLoadoutHint")}</p>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input class="input" autofocus bind:value={newLoadout} onkeydown={(e) => e.key === "Enter" && makeLoadout()} />
-      <div class="dlg-actions">
-        <button class="btn ghost" onclick={() => (newLoadout = null)}>{t("tree.cancel")}</button>
-        <button class="btn primary" disabled={!newLoadout.trim()} onclick={makeLoadout}>OK</button>
-      </div>
-    </div>
-  </div>
-{/if}
+<LoadoutDialogs bind:this={loadoutDialogs} bind:loadouts />
 
 {#if saveAsOpen}
   <div class="modal">

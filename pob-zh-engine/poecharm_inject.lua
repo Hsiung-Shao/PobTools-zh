@@ -605,8 +605,26 @@ local function addGroups(map, plain, shown, ctx)
 		found = true
 	end
 	if type(PobToolsTranslateLines) == "function" then
-		local ok, res = pcall(PobToolsTranslateLines, shown, ctx)
+		-- PoE2 runes draw "Bonded: " before every line of a bonded stat: asked
+		-- without it, and it is put back in Chinese on the lines that answer.
+		local asked, bonded = shown, nil
+		for i = 1, #shown do
+			local body = shown[i]:match("^Bonded: (.+)$")
+			if body then
+				if not bonded then
+					asked, bonded = { unpack(shown) }, {}
+				end
+				asked[i], bonded[i] = body, true
+			end
+		end
+		local ok, res = pcall(PobToolsTranslateLines, asked, ctx)
 		if ok and type(res) == "table" then
+			if bonded then
+				local lead = PobToolsTranslateDisplay("Bonded:") or "Bonded:"
+				for i in pairs(bonded) do
+					if type(res[i]) == "string" and res[i] ~= "" then res[i] = lead .. " " .. res[i] end
+				end
+			end
 			answers = res
 			for i = 1, #shown do
 				if type(res[i]) == "string" then put(shown[i], res[i]) end
@@ -774,6 +792,74 @@ local function translateAllocatesLine(text)
 	if not zh then return nil end
 	local label = PobToolsTranslateDisplay("Allocates") or "Allocates"
 	return lead .. label .. " " .. zh
+end
+
+-- Sentences POB builds around one name ("Anointing <notable> will give you: ",
+-- "You do not meet the Strength requirement of <item>"): the whole line is no
+-- dictionary key. The sentence is looked up with %s in the name's place, the
+-- name on its own ("anoint" for a notable, the merged tables otherwise). Either
+-- one missing leaves the line alone, and "Anointing nothing ..." is a key as it stands. Also called by the bridge (tr).
+local NAMED_LINES = {
+	{ "Anointing ", " will give you:", "anoint" },
+	{ "Anointing ", " changes nothing because this node is already allocated on the tree.", "anoint" },
+	{ "Anointing ", " changes nothing because this node is already anointed.", "anoint" },
+	{ "Anointing ", " changes nothing.", "anoint" },
+	{ "Allocating ", " will give you:", "anoint" },
+	{ "Allocating ", " changes nothing.", "anoint" },
+	{ "You do not meet the Strength requirement of ", "" },
+	{ "You do not meet the Dexterity requirement of ", "" },
+	{ "You do not meet the Intelligence requirement of ", "" },
+	{ "You are exceeding jewel limit with the jewel ", "" },
+	{ "(replacing ", ")" },
+}
+function PobToolsNamedLineZh(text)
+	if type(text) ~= "string" then return nil end
+	local lead, rest = splitLeadColour(text)
+	rest = trim(rest)
+	for _, p in ipairs(NAMED_LINES) do
+		local head, tail, source = p[1], p[2], p[3]
+		if rest:sub(1, #head) == head and (tail == "" or rest:sub(-#tail) == tail) then
+			local name = rest:sub(#head + 1, #rest - #tail)
+			local nameLead, nameTail
+			nameLead, name = splitLeadColour(name)
+			name, nameTail = name:match("^(.-)(%^?7?)$")
+			local line = zhGlobal(head .. "%s" .. tail)
+			local a, b
+			if line then a, b = line:find("%s", 1, true) end
+			local zh = a and name ~= "" and name ~= "nothing" and ((source and zhInSource(source, name)) or zhGlobal(name))
+			if zh then return lead .. line:sub(1, a - 1) .. nameLead .. zh .. nameTail .. line:sub(b + 1) end
+		end
+	end
+	return nil
+end
+
+-- The confirm pop-ups' sentences around names ("Are you sure you want to delete
+-- '<set>'?"): { Lua pattern, dictionary key }, the captures filling the key's %s
+-- in order. A name without a translation is the user's own and stays.
+local CONFIRM_LINES = {
+	{ "^Are you sure you want to remove '(.+)' from the shared item list%?$", "Are you sure you want to remove '%s' from the shared item list?" },
+	{ "^Are you sure you want to delete '(.+)' from the shared item set list%?$", "Are you sure you want to delete '%s' from the shared item set list?" },
+	{ "^Are you sure you want to delete '(.+)'%?$", "Are you sure you want to delete '%s'?" },
+	{ "^(.+) is currently equipped in passive tree '(.+)'%.$", "%s is currently equipped in passive tree '%s'." },
+	{ "^(.+) is currently equipped in a Socket in set '(.+)'%.$", "%s is currently equipped in a Socket in set '%s'." },
+	{ "^(.+) is currently equipped in a Socket%.$", "%s is currently equipped in a Socket." },
+	{ "^(.+) is currently equipped in (.+) in set '(.+)'%.$", "%s is currently equipped in %s in set '%s'." },
+	{ "^(.+) is currently equipped in (.+)%.$", "%s is currently equipped in %s." },
+}
+local function confirmLineZh(text)
+	for _, p in ipairs(CONFIRM_LINES) do
+		local caps = { text:match(p[1]) }
+		if caps[1] then
+			local line = zhGlobal(p[2])
+			if not line then return text end
+			local i = 0
+			return (line:gsub("%%s", function()
+				i = i + 1
+				return caps[i] and (zhGlobal(caps[i]) or caps[i]) or ""
+			end))
+		end
+	end
+	return text
 end
 
 -- The single modId behind a magic item's name prefix / suffix, or nil when
@@ -1427,6 +1513,20 @@ end
 -- language-independent id"): Draw shows the selected row, or every row while
 -- the list is open; CheckDroppedWidth measures every row. Controls without
 -- _ptRowZh go straight to the original.
+-- The tree manager's rows: "<title> (<class or ascendancy>, <n> points)".
+PATCHES["PassiveSpecListControl"] = function(class)
+	local orig = class.GetRowValue
+	if type(orig) ~= "function" then error("PassiveSpecListControl has no GetRowValue to wrap") end
+	class.GetRowValue = keepArity(orig, function(self, column, ...)
+		local v = orig(self, column, ...)
+		if type(v) ~= "string" then return v end
+		local head, cls, n, tail = v:match("^(.*) %(([^()]-), (%d+) points%)(.*)$")
+		local z = head and zhGlobal(cls)
+		if not z then return v end
+		return head .. " (" .. z .. ", " .. n .. " 點)" .. (tail:gsub("%(Current%)", function(m) return zhGlobal(m) or m end))
+	end)
+end
+
 PATCHES["DropDownControl"] = function(class)
 	local orig = class.Draw
 	if type(orig) ~= "function" then error("DropDownControl has no Draw to wrap") end
@@ -2845,8 +2945,29 @@ PATCHES["ItemsTab"] = function(class)
 				i = i + 1
 			end
 		end
+		-- PoE2 rune drop-downs: the tooltip adds value.lines one by one, so a
+		-- stat POB split over two of them is grouped first (lineGroups).
+		local function wrapRuneTip(drop)
+			local origRune = type(drop) == "table" and drop.tooltipFunc or nil
+			if type(origRune) ~= "function" then return end
+			drop.tooltipFunc = keepArity(origRune, function(tooltip, mode, index, value, ...)
+				local prev = lineGroups
+				local okG, g = pcall(function()
+					return type(value) == "table" and buildGroupMap("item", value.lines) or nil
+				end)
+				lineGroups = okG and g or nil
+				local okT, a, b, c = pcall(origRune, tooltip, mode, index, value, ...)
+				lineGroups = prev
+				if not okT then error(a, 0) end
+				return a, b, c
+			end)
+		end
+		for _, slot in pairs(type(self.runeSlots) == "table" and self.runeSlots or {}) do
+			wrapRuneTip(slot)
+		end
 		for i = 1, 6 do
 			local drop = self.controls and self.controls["displayItemRune" .. i]
+			wrapRuneTip(drop)
 			if drop and type(drop.selFunc) == "function" then
 				local orig = drop.selFunc
 				drop.selFunc = keepArity(orig, function(...)
@@ -2871,7 +2992,18 @@ PATCHES["Tooltip"] = function(class)
 	-- dictionary stores those joined, so the multi-line form is a real key.
 	-- Falling back per line covers everything else. Runs under whatever source
 	-- is active; returns nil when nothing translated.
+	-- A multi-line text is asked without its colour lead and the unsupported
+	-- note: with either of them on it the engine misses a "\n" key that holds a
+	-- number and answers line by line, half English.
 	local function translateLine(text)
+		if text:find("\n", 1, true) then
+			local lead, rest = splitLeadColour(text)
+			local body, tail = splitNoteTail(rest)
+			if lead ~= "" or tail ~= "" then
+				local zh = PobToolsTranslateDisplay(body)
+				if zh then return lead .. (zh:gsub("\n", "\n" .. lead)) .. tail end
+			end
+		end
 		local whole = PobToolsTranslateDisplay(text)
 		if whole then return whole end
 		if text:find("\n", 1, true) then
@@ -2996,7 +3128,7 @@ PATCHES["Tooltip"] = function(class)
 			local src, lead = tooltipLineSource(text, a4)
 			local zh, isNodeName = translateNodeNameLine(text)
 			zh = zh or translateAffixLine(text)
-			if not zh and not isNodeName then zh = translateAllocatesLine(text) end
+			if not zh and not isNodeName then zh = translateAllocatesLine(text) or PobToolsNamedLineZh(text) end
 			-- Stat lines ask the engine's stat lookup first (item mod lines
 			-- as "item", passive tooltip description lines as "passive");
 			-- name lines never. A miss falls through to the path below.
@@ -3552,6 +3684,20 @@ local function wrapCJK(out, str, height, width)
 	return out
 end
 
+local function patchConfirmPopup()
+	if applied.__confirmPopup or type(main) ~= "table" or type(main.OpenConfirmPopup) ~= "function" then return end
+	applied.__confirmPopup = true
+	local orig = main.OpenConfirmPopup
+	main.OpenConfirmPopup = keepArity(orig, function(self, title, msg, ...)
+		if type(msg) == "string" then
+			local ok, zh = pcall(string.gsub, msg, "[^\n]+", confirmLineZh)
+			if ok then msg = zh end
+		end
+		return orig(self, title, msg, ...)
+	end)
+	log("patched main.OpenConfirmPopup (sentences around names)")
+end
+
 -- main:WrapString: while labelGroups is set (the tattoo popup building its
 -- description labels), a line that belongs to a grouped GGPK description is
 -- wrapped as its share of the whole translation ("" = a blank label). Outside
@@ -3645,11 +3791,34 @@ local function patchBuildAscendDrop()
 		local c = type(self) == "table" and type(self.controls) == "table" and self.controls.ascendDrop or nil
 		if type(c) == "table" then rawset(c, "_ptRowZh", ascRowZhFor(self)) end
 	end
+	-- The top bar's "Current build:  <name>" is one DrawString. Only its label is
+	-- translated, padded so the name still starts inside the frame POB draws.
+	local function markName(self)
+		local c = type(self) == "table" and type(self.controls) == "table" and self.controls.buildName or nil
+		local draw = type(c) == "table" and rawget(c, "Draw") or nil
+		local zh = type(draw) == "function" and not rawget(c, "_ptNameZh") and zhGlobal("Current build:") or nil
+		if not zh then return end
+		rawset(c, "_ptNameZh", true)
+		local room = DrawStringWidth(16, "VAR", "Current build:  ")
+		while DrawStringWidth(16, "VAR", zh) < room and #zh < 120 do zh = zh .. " " end
+		rawset(c, "Draw", keepArity(draw, function(ctl, ...)
+			local real = DrawString
+			DrawString = function(x, y, align, height, font, text, ...)
+				if type(text) == "string" and text:sub(1, 16) == "Current build:  " then text = zh .. text:sub(17) end
+				return real(x, y, align, height, font, text, ...)
+			end
+			local ok, err = pcall(draw, ctl, ...)
+			DrawString = real
+			if not ok then error(err, 0) end
+		end))
+	end
 	local orig = build.Init
 	build.Init = keepArity(orig, function(self, ...)
 		local a, b, c = orig(self, ...)
 		local ok, err = pcall(mark, self)
 		if not ok then log("BUILD.Init ascendancy rows failed: " .. tostring(err)) end
+		local okN, errN = pcall(markName, self)
+		if not okN then log("BUILD.Init build name label failed: " .. tostring(errN)) end
 		return a, b, c
 	end)
 	pcall(mark, build)
@@ -3666,6 +3835,8 @@ local function tryApplyAll()
 	if not ok then log("patch FAILED main.DrawBackground: " .. tostring(err)) end
 	local okW, errW = pcall(patchMainWrapString)
 	if not okW then log("patch FAILED main.WrapString: " .. tostring(errW)) end
+	local okC, errC = pcall(patchConfirmPopup)
+	if not okC then log("patch FAILED main.OpenConfirmPopup: " .. tostring(errC)) end
 	local okA, errA = pcall(patchBuildAscendDrop)
 	if not okA then log("patch FAILED BUILD.Init: " .. tostring(errA)) end
 	if perfOn then

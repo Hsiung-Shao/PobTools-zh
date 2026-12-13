@@ -9,7 +9,7 @@
 // PoB's tree.lua is not parseable here), fetches only the missing sprite sheets, and feeds it through
 // ImportPassiveTreeData() -- a SINGLE in-place tree (no version dirs).
 //
-// Same worker-thread / Poll() contract and once-per-day throttle as AtlasUpdater
+// Same worker-thread / Poll() contract and once-per-day throttle as DataUpdater
 // (record in Data/passive_update.json).
 #pragma once
 

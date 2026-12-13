@@ -18,7 +18,7 @@
 
 using nlohmann::ordered_json;
 
-// file helpers (same conventions as atlas_tree_data.cpp)
+// file helpers
 
 // json parsing
 
